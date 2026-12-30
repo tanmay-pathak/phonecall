@@ -88,6 +88,48 @@ test("a call shows what was billed, what is estimated, and totals that add up", 
   assert.deepEqual((await c.api("GET", `/jobs/${c.id}`)).body.costs, costs);
 });
 
+// One turn in which the agent speaks and its audio finishes playing.
+function speak(c, transcript, act = () => {}) {
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript });
+  act();
+  c.voice({ type: "response.done" });
+  c.voice({ type: "output_audio_buffer.stopped" });
+}
+
+for (const [name, end] of [
+  ["after its goodbye", async (c) => speak(c, "Thanks so much, bye.", () => c.tool("end_call", JSON.stringify({ outcome: "done", other_side: "person", goodbye: "this_turn", notes: "Ordered." })))],
+  ["because the line went silent", async (c) => {
+    for (let i = 0; i < 8 && !c.xaiHangups; i++) {
+      const before = c.prompts();
+      speak(c, "Hello, are you there?");
+      await until("a prompt or the hangup", () => c.prompts() > before || c.xaiHangups, 3000);
+    }
+  }],
+]) {
+  test(`a call that the Worker hangs up ${name} gets its costs finished, even without Twilio's last callback`, async () => {
+    const c = await w.call({ summary }, { record: false });
+    await c.connect();
+    await c.openStream();
+    await until("the opening", () => c.prompts() === 1);
+    await end(c);
+    await until("the voice hangup", () => c.xaiHangups, 3000);
+    await c.stub.age(60_000);
+    // The first alarm ends the phone leg, and the second finishes the call.
+    for (let i = 0; i < 3 && (await c.watch()).status !== "done"; i++) {
+      await c.stub.fireAlarm();
+      await until("the alarm to finish", async () => (await c.stub.alarmAt()) !== null || (await c.watch()).status === "done");
+    }
+    await c.done();
+    const costs = await settled(c);
+    addsUp(costs);
+    assert.equal(costs.total.missing, null);
+    for (const label of ["Caller's voice", "Copy of the audio"]) assert.equal(line(costs, label).state, "estimated");
+    assert.ok(line(costs, "Caller's voice").micros >= 80_000, "the voice session was closed at the end of the call");
+    await until("no alarm", async () => (await c.stub.alarmAt()) === null);
+  });
+}
+
 test("there is no line for a copy of the audio that Twilio never sent", async () => {
   const costs = await settled(await finished());
   assert.equal(line(costs, "Copy of the audio"), undefined);
