@@ -109,7 +109,7 @@ const told = async (options) => {
 
 test("the caller is told to introduce itself by name, once, without announcing that it's an AI", async () => {
   const text = await told({ principal: "Robin", voicemail: "message" });
-  assert.match(text, /Opening: your first sentence to each new person.*"Hi, this is Alex, I'm calling for Robin about\.\.\."/);
+  assert.match(text, /Opening: your first sentence to each new person.*"Hi, this is Alex, I'm calling for Robin about getting a price.*Then stop and let them respond/);
   assert.match(text, /once per person, and don't repeat who you're calling for unless they ask/);
   assert.match(text, /don't call yourself an AI or an assistant unprompted/);
   assert.match(text, /Voicemail.*only from the brief, starting like "Hi, this is Alex, I'm calling for Robin about/);

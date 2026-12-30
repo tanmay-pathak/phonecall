@@ -80,7 +80,7 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 
 ## Follow a call in the browser
 
-Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions and hang up.
+Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions. **Hang up** ends a live call with one tap, from its page or from the list.
 
 Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. **Mute sound** and **Stop listening** change only what you hear. To hear a call again later, it has to be [recorded](#recordings).
 
@@ -190,19 +190,22 @@ The list prices are in `src/prices.ts`, with their sources and the date they wer
 
 ## Writing a brief
 
-The brief is the only thing the caller knows. Include:
+The brief is the only thing the caller knows. In plain words, write:
 
 - the goal
-- the facts it may share
-- what it may decide on its own
-- what to ask you about first
+- the key facts it may share
+- the limits: what it may decide, and what to ask you about first
+- what counts as done
+
+Don't write a script or a numbered list of questions. The caller then sounds like it is reading a form, and asks things that no longer matter. Say what you need to know, and let it find its own words and order.
 
 For example:
 
 ```text
 Move my dentist cleaning at Bright Smile Dental from Thursday Nov 12 at 2pm
 to any weekday morning next week. My date of birth is March 3, 1990, if they
-need it. Don't agree to any fee without asking me.
+need it. Don't agree to any fee without asking me. Done means a new day and
+time that they've confirmed.
 ```
 
 The caller is told to ask you before it agrees to anything outside the brief. Your answer covers only what the question asked, so approving a price doesn't approve a new day. The caller is also told never to make up details, and never to pay for or sign up to anything unless the brief allows it.
@@ -228,7 +231,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
 - A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and seven tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet`, `check_recording`, `stop_recording` and `end_call`.
-- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in. It also prompts the caller if nobody replies to its last words for 6 seconds, so that a silent line doesn't stay open. After a recap, the Worker waits 5 seconds for a reply. Then it prompts the caller to say thank you and goodbye instead, and hangs up if it doesn't.
+- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to say a short "Hello, you there?". That takes 20 seconds after an ordinary question, 30 seconds after half a sentence and 90 seconds after someone asks for a moment. If nobody speaks for two of these waits in a row, or three in a hold, the Worker prompts the caller to say goodbye, and hangs up if it doesn't. After a recap, one wait of 10 seconds is enough. During hold music or another recording, only the call's time limit ends the call. The waits are in `src/waits.ts`.
 - With each `end_call`, the caller reports whether it has said goodbye. If it has, the Worker hangs up without asking it to speak again. If it hasn't, the Worker prompts it for a goodbye. Either way, the other side first gets about 4 seconds to reply to the caller's last words. The next `end_call` always hangs up. If none comes, a timer does it.
 - The caller can ask you about the same point twice at most, for example when your answer didn't fit the question. After that, the Worker tells it to get back to them instead.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.

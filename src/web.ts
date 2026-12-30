@@ -71,7 +71,7 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
     }
     case "POST calls/:id/hangup": {
       const result = await job(env, id).hangup();
-      return "error" in result ? error("unknown call", 404) : ok();
+      return "error" in result ? error(result.error, result.status) : ok();
     }
     case "GET calls/:id/costs": {
       const result = await job(env, id).showCosts();

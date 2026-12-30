@@ -66,14 +66,16 @@ try {
   await list.goto(w.url);
   await list.getByText("Dialing").waitFor();
   // One refresh that finds nothing new comes first.
-  const refreshed = list.waitForResponse((r) => r.url().endsWith("/app/calls"));
-  await list.clock.runFor(15_000);
-  await refreshed;
-  await c.twilio("ringing");
-  await until("the list to refresh again", async () => {
+  const refresh = async () => {
+    const refreshed = list.waitForResponse((r) => r.url().endsWith("/app/calls"));
     await list.clock.runFor(15_000);
-    return list.getByText("Ringing").isVisible();
-  });
+    await (await refreshed).finished();
+    await list.waitForTimeout(100);
+  };
+  await refresh();
+  await c.twilio("ringing");
+  await refresh();
+  await list.getByText("Ringing").waitFor();
   step("the list keeps itself up to date");
 
   await converse(c);
@@ -141,15 +143,11 @@ try {
   step("losing the audio is shown, and the call goes on");
 
   await page.getByRole("button", { name: "Hang up" }).tap();
-  await page.getByRole("button", { name: "Keep going" }).tap();
-  assert.equal(c.xaiHangups, 0);
-  await page.getByRole("button", { name: "Hang up" }).tap();
-  await page.getByRole("dialog").getByRole("button", { name: "Hang up" }).tap();
   await until("the hangup", () => c.xaiHangups === 1);
   await c.twilio("completed");
   await page.getByRole("heading", { name: "Done" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Hang up" }).count(), 0);
-  step("hanging up asks first, and then shows the report");
+  step("one tap hangs up, and then the report shows");
 
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
   await page.getByRole("link", { name: "All calls" }).tap();
@@ -162,6 +160,7 @@ try {
   assert.deepEqual(problems, []);
   step("signing out works, with no page errors, outside requests or token in a URL");
   await checkLayout();
+  await checkHangup();
   await checkBrief();
   await checkRecording();
   await checkCosts();
@@ -277,6 +276,163 @@ async function checkLayout() {
     stopAudio();
     assert.deepEqual(problems, []);
     step(`a question that runs out of time, or that the call outlives, is in the transcript as not answered`);
+  } finally {
+    await w.stop();
+  }
+}
+
+// One tap ends a call, from its page and from the list, and a failure can be tried again.
+async function checkHangup() {
+  const w = await startPreview();
+  const RED = "rgb(179, 38, 30)";
+  try {
+    for (const [size, tens, options] of [["phone", 3, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }], ["computer", 4, { viewport: { width: 1440, height: 900 } }]]) {
+      const context = await browser.newContext(options);
+      const press = (button) => (options.hasTouch ? button.tap() : button.click());
+      const looks = (button) =>
+        button.evaluate((el) => {
+          const { backgroundColor, color, opacity } = getComputedStyle(el);
+          return { text: el.textContent, backgroundColor, color, opacity, off: el.getAttribute("aria-disabled"), height: el.getBoundingClientRect().height >= 44, inLink: !!el.closest("a"), focused: el === document.activeElement };
+        });
+      const READY = { text: "Hang up", backgroundColor: RED, color: "rgb(255, 255, 255)", opacity: "1", off: "false", height: true, inLink: false };
+      const BUSY = { ...READY, text: "Hanging up", off: "true" };
+      const noDialog = async (p) => assert.equal(await p.locator("dialog[open]").count(), 0);
+      // Holds the next hangup request back until it is told how to answer.
+      const holdHangup = async (p) => {
+        const held = Promise.withResolvers();
+        await p.route("**/hangup", (route) => held.resolve(route), { times: 1 });
+        return () => held.promise;
+      };
+      const refuse = (route) => route.fulfill({ status: 502, json: { error: "The phone network didn't accept it" } });
+
+      const c = await startCall(w, `+141555501${tens}1`);
+      await c.connect();
+      await c.say("Hello?");
+      const page = await context.newPage();
+      page.on("pageerror", (e) => problems.push(e.message));
+      await page.goto(`${w.url}calls/${c.id}`);
+      await page.getByLabel("Token").fill(TOKEN);
+      await press(page.getByRole("button", { name: "Sign in" }));
+      await page.getByText("Recording this call", { exact: true }).waitFor();
+      const button = page.locator(".hangup button");
+      const redThings = await page.evaluate((red) => [...document.querySelectorAll("body *")].filter((el) => el.checkVisibility() && getComputedStyle(el).backgroundColor === red).map((el) => el.textContent), RED);
+      assert.deepEqual(redThings, ["Hang up"], "the only solid red thing");
+      let route = await holdHangup(page);
+      await press(button);
+      await noDialog(page);
+      assert.partialDeepStrictEqual(await looks(button), BUSY);
+      await refuse(await route());
+      await page.getByRole("alert").filter({ hasText: "Couldn't hang up. The phone network didn't accept it. Try again." }).waitFor();
+      assert.partialDeepStrictEqual(await looks(button), READY);
+      assert.equal(c.xaiHangups, 0);
+
+      await page.evaluate(() => {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout = (ms) => timeout((globalThis.limit = ms) / 50);
+      });
+      await page.route("**/hangup", () => {}, { times: 1 });
+      await press(button);
+      await page.getByRole("alert").filter({ hasText: "There was no answer" }).waitFor();
+      assert.equal(await page.evaluate(() => globalThis.limit), 25_000);
+      assert.equal(c.xaiHangups, 0);
+
+      await press(button);
+      await until("the second try to hang up", () => c.xaiHangups === 1);
+      await noDialog(page);
+      await c.twilio("completed");
+      await page.getByRole("heading", { name: "Done" }).waitFor();
+      assert.equal(await button.isVisible(), false);
+      step(`one tap hangs up on the call page, and a refused or unanswered try can be repeated (${size})`);
+
+      const ringing = await startCall(w, `+141555501${tens}2`);
+      await ringing.twilio("ringing");
+      const other = await startCall(w, `+141555501${tens}3`);
+      const listContext = await browser.newContext({ ...options, storageState: await context.storageState() });
+      const list = await listContext.newPage();
+      list.on("pageerror", (e) => problems.push(e.message));
+      let loads = 0;
+      list.on("request", (r) => (loads += r.url().endsWith("/app/calls") ? 1 : 0));
+      await list.clock.install();
+      await list.goto(w.url);
+      const row = (number) => list.getByRole("listitem").filter({ hasText: number });
+      const [mine, others] = [row(`(415) 555-01${tens}2`), row(`(415) 555-01${tens}3`)];
+      await mine.getByText("Ringing").waitFor();
+      assert.equal(await list.getByRole("button", { name: /^Hang up/ }).count(), 2);
+      assert.equal(await row(`(415) 555-01${tens}1`).getByRole("button").count(), 0);
+      const end = mine.locator(".hangup button");
+      assert.ok(await mine.getByRole("button", { name: `Hang up (415) 555-01${tens}2`, exact: true }).isVisible());
+      assert.partialDeepStrictEqual(await looks(end), READY);
+      const [b, l] = [await end.boundingBox(), await mine.getByRole("link").boundingBox()];
+      const gap = Math.max(b.y - l.y - l.height, b.x - l.x - l.width);
+      assert.ok(gap >= 16, `Hang up is ${gap}px from the link`);
+      const brief = await mine.locator(".calls-brief").boundingBox();
+      assert.ok(brief.width >= 180, `the brief has ${brief.width}px`);
+      assert.ok(await list.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
+      // The fake clock also runs the time limits of requests, so it moves once and then waits.
+      const refresh = async () => {
+        const answered = list.waitForResponse((r) => r.url().endsWith("/app/calls"));
+        await list.clock.runFor(15_000);
+        await answered;
+      };
+
+      route = await holdHangup(list);
+      await press(end);
+      assert.partialDeepStrictEqual(await looks(end), BUSY);
+      await refuse(await route());
+      const failed = mine.getByRole("alert").filter({ hasText: "Couldn't hang up." });
+      await failed.waitFor();
+      await end.focus();
+      await other.twilio("ringing");
+      await refresh();
+      await others.getByText("Ringing").waitFor();
+      assert.ok(await failed.isVisible());
+      assert.partialDeepStrictEqual(await looks(end), { ...READY, focused: true });
+      assert.deepEqual(ringing.phoneHangups, []);
+
+      route = await holdHangup(list);
+      await list.keyboard.press("Enter");
+      const held = await route();
+      assert.equal(await failed.count(), 0);
+      await other.connect();
+      await refresh();
+      await others.getByText("On the call").waitFor();
+      assert.partialDeepStrictEqual(await looks(end), { ...BUSY, focused: true });
+      const accepted = list.waitForResponse("**/hangup");
+      await held.continue();
+      assert.equal((await accepted).status(), 204);
+      await until("the ringing call to be canceled", () => ringing.phoneHangups[0] === "canceled");
+      await until("the call to be reported as still up", async () => {
+        await list.clock.runFor(5000);
+        return mine.getByRole("alert").filter({ hasText: "The call still seems to be up. Try again." }).isVisible();
+      });
+      assert.partialDeepStrictEqual(await looks(end), { ...READY, focused: true });
+      await list.keyboard.press("Enter");
+      await until("the second try", async () => (await looks(end)).text === "Hanging up");
+      await ringing.twilio("canceled");
+      await until("the button to go", async () => {
+        await list.clock.runFor(2000);
+        return (await end.count()) === 0;
+      });
+      assert.ok(await mine.getByRole("link").evaluate((el) => el === document.activeElement), "focus moves to the call");
+      assert.equal(list.url(), w.url);
+      await noDialog(list);
+      await list.waitForTimeout(300);
+      loads = 0;
+      await list.clock.runFor(14_000);
+      await list.waitForTimeout(300);
+      assert.ok(loads <= 1, `one refresh loop, not ${loads} loads in 14 seconds`);
+
+      await listContext.clearCookies();
+      await press(others.locator(".hangup button"));
+      await list.getByText("You were signed out.").waitFor();
+      assert.equal(other.xaiHangups, 0);
+      await other.twilio("completed");
+      await other.done();
+      assert.deepEqual(problems, []);
+      step(`a live call can be ended from the list by tap and by keyboard, and a refresh keeps its state (${size})`);
+      await context.close();
+      await listContext.close();
+    }
   } finally {
     await w.stop();
   }

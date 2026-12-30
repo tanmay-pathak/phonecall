@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CallState } from "../web/call-state.js";
-import { startWorker, TOKEN, until } from "./fakes.mjs";
+import { Response, startWorker, TOKEN, until } from "./fakes.mjs";
 
 // Timers run 20 times faster here: a stream has 250 ms to authenticate, and a stalled listener 500 ms to catch up.
 let w;
@@ -261,6 +261,19 @@ test("the owner can answer a question and hang up", async () => {
   assert.equal((await post("reply", { question_id: "q1", answer: "Nine." })).status, 409);
   assert.equal((await post("hangup")).status, 204);
   await until("the voice hangup", () => c.xaiHangups === 1);
+});
+
+test("a hangup that neither xAI nor Twilio accepts is reported, and trying again ends the call", async () => {
+  let refused = true;
+  const answer = () => new Response(null, { status: refused ? 503 : 200 });
+  const c = await w.call({ xaiHangup: answer, phoneHangup: answer });
+  await c.connect();
+  const hangup = () => w.browse("POST", `/app/calls/${c.id}/hangup`, { cookie });
+  const failed = await hangup();
+  assert.equal(failed.status, 502);
+  assert.match((await failed.json()).error, /didn't accept it/);
+  refused = false;
+  assert.equal((await hangup()).status, 204);
 });
 
 test("a page that sends anything unexpected is disconnected", async () => {

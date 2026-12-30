@@ -5,11 +5,15 @@ import { phone, statusText } from "./call-text.js";
 import { Connection } from "./connection.js";
 import { sumText } from "./cost-section.js";
 import { h, setText } from "./dom.js";
+import { hangupButton } from "./hangup.js";
 import { Player } from "./player.js";
 
 const root = /** @type {HTMLElement} */ (document.getElementById("app"));
 const callId = location.pathname.match(/^\/calls\/(\w+)$/)?.[1];
 const REFRESH_MS = 15_000;
+const SOON_MS = 2000;
+// The Worker can take about 20 seconds when the phone network is slow.
+const HANGUP_MS = 25_000;
 
 /** @param {string} [message] */
 function signInPage(message = "") {
@@ -70,43 +74,99 @@ async function callsPage() {
       h("footer", {}, h("button", { type: "button", className: "secondary", on: { click: signOut("/session") } }, "Sign out"), h("button", { type: "button", className: "secondary", on: { click: signOut("/sessions") } }, "Sign out everywhere")),
     ),
   );
-  let shown = "";
+  /** @type {Map<string, ReturnType<typeof callRow>>} */
+  const rows = new Map();
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let loading = false;
+  let left = false;
+  const signedOut = () => {
+    if (left) return;
+    left = true;
+    clearTimeout(timer);
+    signInPage("You were signed out.");
+  };
+  /** @param {string} id */
+  const hangup = async (id) => {
+    await endCall(id, signedOut);
+    // A refresh that is under way picks the next time itself.
+    if (!loading) refreshIn(SOON_MS);
+  };
+  /** @param {number} ms */
+  function refreshIn(ms) {
+    clearTimeout(timer);
+    if (!left) timer = setTimeout(refresh, ms);
+  }
   async function refresh() {
+    loading = true;
     try {
-      const calls = /** @type {import("./api.js").CallRow[]} */ (await api("GET", "/calls"));
+      const calls = /** @type {import("./api.js").CallRow[]} */ (await api("GET", "/calls", undefined, AbortSignal.timeout(10_000)));
       setText(state, calls.length ? "" : "No calls yet. Start one from your agent or the phonecall CLI.");
-      // Keeps keyboard focus in place when nothing changed.
-      if (JSON.stringify(calls) !== shown) {
-        shown = JSON.stringify(calls);
-        list.replaceChildren(...calls.map(callRow));
-      }
+      show(calls);
     } catch (err) {
-      if (/** @type {any} */ (err).status === 401) return signInPage("You were signed out.");
-      setText(state, "Couldn't load your calls. Trying again.");
+      if (/** @type {any} */ (err).status === 401) signedOut();
+      else setText(state, "Couldn't load your calls. Trying again.");
     }
-    setTimeout(refresh, REFRESH_MS);
+    loading = false;
+    refreshIn([...rows.values()].some((row) => row.hangingUp()) ? SOON_MS : REFRESH_MS);
+  }
+  // Rows stay in place, so a refresh keeps keyboard focus and what a Hang up button says.
+  /** @param {import("./api.js").CallRow[]} calls */
+  function show(calls) {
+    for (const [id, row] of rows) {
+      if (calls.some((call) => call.id === id)) continue;
+      row.el.remove();
+      rows.delete(id);
+    }
+    let next = list.firstElementChild;
+    for (const call of calls) {
+      const row = rows.get(call.id) ?? callRow(call, () => hangup(call.id));
+      rows.set(call.id, row);
+      row.update(call);
+      if (row.el === next) next = next.nextElementSibling;
+      else list.insertBefore(row.el, next);
+    }
   }
   await refresh();
 }
 
-/** @param {import("./api.js").CallRow} call */
-function callRow(call) {
-  const at = new Date(call.created_at);
+/** @param {string} id @param {() => void} signedOut */
+async function endCall(id, signedOut) {
+  try {
+    await api("POST", `/calls/${id}/hangup`, undefined, AbortSignal.timeout(HANGUP_MS));
+  } catch (err) {
+    if (/** @type {any} */ (err).status === 401) signedOut();
+    throw err;
+  }
+}
+
+/** @param {import("./api.js").CallRow} first @param {() => Promise<void>} hangup */
+function callRow(first, hangup) {
+  const at = new Date(first.created_at);
   const when = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const cost = call.cost && sumText(call.cost);
-  return h(
-    "li",
-    { "data-status": call.status },
-    h(
-      "a",
-      { href: `/calls/${call.id}` },
+  const link = h("a", { href: `/calls/${first.id}` });
+  const button = hangupButton(hangup, phone(first.to));
+  const el = h("li", {}, link, button.el);
+  let shown = "";
+
+  /** @param {import("./api.js").CallRow} call */
+  function update(call) {
+    if (JSON.stringify(call) === shown) return;
+    shown = JSON.stringify(call);
+    el.dataset.status = call.status;
+    const cost = call.cost && sumText(call.cost);
+    link.replaceChildren(
       h("span", { className: "calls-number" }, phone(call.to)),
       h("span", { className: "calls-status" }, statusText(call.status)),
       h("span", { className: "calls-brief" }, call.brief.split("\n")[0]),
       h("time", { dateTime: at.toISOString() }, when),
-      cost && h("span", { className: "calls-cost" }, cost.amount, cost.mark && ` ${cost.mark}`),
-    ),
-  );
+      ...(cost ? [h("span", { className: "calls-cost" }, cost.amount, cost.mark && ` ${cost.mark}`)] : []),
+    );
+    if (call.status !== "ended" && call.status !== "done") return;
+    if (button.el.contains(document.activeElement)) link.focus();
+    button.el.remove();
+  }
+  return { el, update, hangingUp: () => button.el.isConnected && button.accepted() };
 }
 
 /** @param {string} id */
@@ -137,7 +197,7 @@ function watchCall(id) {
     player,
     connection: () => connection?.state ?? "connecting",
     reply: async (question_id, answer) => void (await api("POST", `/calls/${id}/reply`, { question_id, answer })),
-    hangup: () => api("POST", `/calls/${id}/hangup`),
+    hangup: () => endCall(id, signedOut),
     loadCosts: () =>
       api("GET", `/calls/${id}/costs`).catch((err) => {
         if (err.status === 401) signedOut();
