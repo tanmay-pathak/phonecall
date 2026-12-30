@@ -114,12 +114,33 @@ function watchCall(id) {
   /** @type {Connection | null} */
   let connection = null;
   root.replaceChildren();
+  const signedOut = () => {
+    leave();
+    signInPage("You were signed out.");
+  };
+  /** @param {string} method @param {string} path */
+  const changeRecording = async (method, path) => {
+    try {
+      const recording = await api(method, `/calls/${id}/${path}`);
+      if (state.call) state.call.recording = recording;
+      update();
+    } catch (err) {
+      if (/** @type {any} */ (err).status === 401) return signedOut();
+      throw err;
+    }
+  };
   const page = callPage(root, {
     state,
     player,
     connection: () => connection?.state ?? "connecting",
     reply: async (question_id, answer) => void (await api("POST", `/calls/${id}/reply`, { question_id, answer })),
     hangup: () => api("POST", `/calls/${id}/hangup`),
+    keepRecording: () => changeRecording("POST", "keep-recording"),
+    deleteRecording: () => changeRecording("DELETE", "recording"),
+    // An audio element doesn't say why it failed.
+    playbackFailed: async () => {
+      if (!(await signedIn())) signedOut();
+    },
   });
   const update = () => {
     page.update();
@@ -132,13 +153,12 @@ function watchCall(id) {
   const leave = () => {
     clearInterval(ticking);
     player.stop();
+    // It would play on after it is gone from the page.
+    root.querySelector("audio")?.pause();
   };
   connection = new Connection(id, state, {
     onChange: update,
-    onSignedOut: () => {
-      leave();
-      signInPage("You were signed out.");
-    },
+    onSignedOut: signedOut,
     onUnknown: () => {
       leave();
       root.replaceChildren(h("main", { className: "sign-in" }, h("h1", {}, "No such call"), h("p", {}, h("a", { href: "/" }, "See all calls"))));

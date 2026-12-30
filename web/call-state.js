@@ -55,6 +55,9 @@ export class CallState {
       case "audio":
         this.audio = msg.state;
         break;
+      case "recording":
+        if (this.call) this.call.recording = msg.recording;
+        break;
       case "event":
         if (msg.event.seq > this.lastSeq) this.add(msg.event);
     }
