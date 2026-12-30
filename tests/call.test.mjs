@@ -364,7 +364,7 @@ test("every answer arrives with a reminder that it covers only its question", as
 test("a question that gets no answer tells the agent not to agree, and isn't presented as an approval", async () => {
   const c = await askingCall({ answer_timeout: 10 });
   await until("the timeout notice", () => c.answersGiven().length === 1);
-  assert.match(c.answersGiven()[0].note, /Don't agree to it.*get back to them/);
+  assert.match(c.answersGiven()[0].note, /Don't agree to it.*nothing is agreed on that part yet.*get back to them/);
   assert.equal(c.outputs().at(-1).note, undefined);
 });
 
@@ -372,8 +372,48 @@ test("the caller is told to ask before it accepts anything that the brief or an 
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
   const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
-  assert.match(critical, /Agree only to what the brief or an answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
-  assert.match(critical, /may ask what else they have.*If no answer comes, don't commit/);
+  assert.match(critical, /Agree only to what the brief or a clear answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
+  assert.match(critical, /may ask what else they have.*don't accept it/);
+});
+
+test("a point can be asked about twice, and a third time isn't sent to the owner", async () => {
+  const c = await waitingCall();
+  const ask = (question, retry_of) => c.tool("request_input", JSON.stringify({ question, retry_of }));
+  const sent = async () => (await c.events()).filter((e) => e.type === "input_request").map((e) => e.data.id);
+  await answerQ1(c, "Blue is fine");
+  await until("the answer", () => c.answersGiven().length === 1);
+  assert.match(c.outputs().at(-1).note, /doesn't clearly settle.*isn't a yes.*once more in different words.*get back to them/);
+  ask("Should I book eight o'clock?", "q1");
+  await until("the second try", async () => (await sent()).length === 2);
+  assert.equal(c.outputs().at(-1).id, "q2");
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q2", answer: "Blue is fine" });
+  await until("the second answer", () => c.answersGiven().length === 2);
+  // Whichever earlier question it names.
+  for (const [i, id] of ["q1", "q2"].entries()) {
+    ask("So is eight okay or not?", id);
+    await until("the refusal", () => c.answersGiven().length === 3 + i);
+    assert.match(c.answersGiven().at(-1).note, /already asked it twice.*get back to them/);
+    assert.equal(c.prompts(), 4 + i);
+  }
+  // A new point is unaffected.
+  ask("What last name is it under?");
+  await until("the new question", async () => (await sent()).length === 3);
+  assert.deepEqual(await sent(), ["q1", "q2", "q3"]);
+});
+
+test("the same question word for word counts as asking again, even if the agent doesn't say so", async () => {
+  const c = await waitingCall();
+  for (let i = 0; i < 3; i++) c.tool("request_input", JSON.stringify({ question: "Is eight OK, or not?" }));
+  await until("the refusal", () => c.answersGiven().length === 1);
+  assert.equal((await c.events()).filter((e) => e.type === "input_request").length, 3);
+});
+
+test("the caller is told that an answer has to settle its question, and to ask one thing at a time", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  assert.match(c.instructions(), /doesn't settle the question isn't a yes.*Don't commit\. Ask once more in different words.*get back to them/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /^One self-contained question.*one fact or decision/);
 });
 
 test("the report writer is told to point out a commitment that nobody approved", async () => {
@@ -795,7 +835,6 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
   const c = await openedCall();
   endCall(c);
   await until("the request for a goodbye", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, say nothing and call stay_quiet with them_to_confirm/);
   c.voice({ type: "response.created" });
   await quiet(c, "them_to_confirm");
   c.voice({ type: "response.done" });
@@ -804,10 +843,199 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
   await until("the voice hangup", () => c.xaiHangups, 3000);
 });
 
+// One turn in which the agent speaks and its audio finishes playing.
+function speak(c, transcript, act = () => {}) {
+  c.voice({ type: "response.created" });
+  c.voice({ type: "output_audio_buffer.started" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript });
+  act();
+  c.voice({ type: "response.done" });
+  c.voice({ type: "output_audio_buffer.stopped" });
+}
+const talks = (c, on) => c.voice({ type: `input_audio_buffer.speech_${on ? "started" : "stopped"}` });
+
+for (const goodbye of ["this_turn", "earlier"]) {
+  test(`a goodbye that was said ${goodbye === "earlier" ? "in an earlier turn" : "with end_call"} isn't followed by another turn, and the call ends after a short silence`, async () => {
+    const c = await openedCall();
+    if (goodbye === "earlier") speak(c, "Perfect, thanks so much, bye.");
+    speak(c, goodbye === "earlier" ? "" : "Perfect, thanks so much, bye.", () => endCall(c, { goodbye }));
+    await pause(130);
+    assert.equal(c.xaiHangups, 0);
+    await until("the voice hangup", () => c.xaiHangups, 600);
+    assert.equal(c.prompts(), 1);
+    assert.equal((await ended(c)).notes, "Ordered.");
+  });
+}
+
+for (const [name, goodbye, words] of [
+  ["hasn't said goodbye", "not_yet", "They can let the server know."],
+  ["doesn't say whether it said goodbye", undefined, "They can let the server know."],
+  ["claims a goodbye in a turn without words", "this_turn", ""],
+]) {
+  test(`an agent that ${name} still gets a turn for it`, async () => {
+    const c = await openedCall();
+    speak(c, words, () => endCall(c, { goodbye }));
+    await until("the prompt", () => c.prompts() === 2);
+    assert.equal(c.xaiHangups, 0);
+    speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+    await until("the voice hangup", () => c.xaiHangups, 800);
+    assert.equal(c.prompts(), 2);
+  });
+}
+
+test("someone gets time to react to a last answer before the agent is asked for its goodbye", async () => {
+  const c = await openedCall();
+  speak(c, "They can let the server know.", () => endCall(c, { goodbye: "not_yet" }));
+  await pause(130);
+  assert.equal(c.prompts(), 1);
+  talks(c, true);
+  await pause(400);
+  talks(c, false);
+  // xAI replies to them by itself.
+  speak(c, "Yeah, any table is fine.");
+  // Less than the wait before it is prompted for not getting a reply.
+  await pause(250);
+  assert.deepEqual([c.prompts(), c.xaiHangups], [1, 0]);
+  endCall(c, { goodbye: "earlier" });
+  await until("the voice hangup", () => c.xaiHangups, 800);
+});
+
+test("a last answer that nobody responds to is followed by one prompt to wrap up, and the call ends", async () => {
+  const c = await waitingCall();
+  await answerQ1(c);
+  await until("the prompt with the answer", () => c.prompts() === 2);
+  speak(c, "Yeah, eight works.");
+  await pause(150);
+  assert.equal(c.prompts(), 2);
+  await until("the prompt to wrap up", () => c.prompts() === 3, 400);
+  assert.match(c.outputs().at(-1).note, /haven't replied to your last words/);
+  speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  await until("the voice hangup", () => c.xaiHangups, 800);
+  assert.equal(c.prompts(), 3);
+});
+
+test("checking in during a long hold doesn't end the call", async () => {
+  const c = await openedCall();
+  for (let i = 0; i < 3; i++) {
+    const before = c.prompts();
+    speak(c, "Hello?");
+    await until("the prompt", () => c.prompts() > before);
+    await quiet(c, "a_person");
+  }
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+});
+
+test("a wait that the agent chose isn't cut short when its transcript ends after the tool call", async () => {
+  const c = await openedCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "Sure, take your time." });
+  await quiet(c, "a_person");
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Sure, take your time." });
+  c.voice({ type: "response.done" });
+  await pause(1000);
+  assert.equal(c.prompts(), 1);
+});
+
+test("a line that has gone silent is hung up, even if the agent never ends the call", async () => {
+  const c = await openedCall();
+  for (let i = 0; i < 8 && !c.xaiHangups; i++) {
+    const before = c.prompts();
+    speak(c, "Hello, are you there?");
+    await until("a prompt or the hangup", () => c.prompts() > before || c.xaiHangups, 3000);
+  }
+  assert.equal(c.xaiHangups || (await until("the voice hangup", () => c.xaiHangups, 3000)), 1);
+});
+
+test("an answer from the brief that nobody responds to leads to a prompt too, but not while a question is open", async () => {
+  const c = await openedCall();
+  speak(c, "No allergies.");
+  await pause(150);
+  assert.equal(c.prompts(), 1);
+  await until("the prompt to wrap up", () => c.prompts() === 2, 400);
+
+  const asking = await waitingCall();
+  speak(asking, "Sorry, still checking, one sec.");
+  await pause(600);
+  assert.equal(asking.prompts(), 1);
+});
+
+for (const [name, respond] of [
+  ["they respond", (c) => (talks(c, true), talks(c, false))],
+  ["the agent chose to wait", (c) => c.tool("stay_quiet", JSON.stringify({ waiting_for: "a_person" }))],
+]) {
+  test(`there is no prompt to wrap up after an answer once ${name}`, async () => {
+    const c = await waitingCall();
+    await answerQ1(c);
+    await until("the prompt with the answer", () => c.prompts() === 2);
+    speak(c, "Yeah, eight works.");
+    respond(c);
+    await pause(600);
+    assert.equal(c.prompts(), 2);
+  });
+}
+
+test("a question after the goodbye is answered before the call ends", async () => {
+  const c = await openedCall();
+  speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  talks(c, true);
+  await pause(400);
+  assert.equal(c.xaiHangups, 0);
+  talks(c, false);
+  speak(c, "It's under Robin.");
+  await pause(400);
+  assert.equal(c.xaiHangups, 0);
+  assert.equal(c.sent.filter((m) => m.type === "response.cancel").length, 0);
+});
+
+test("a last answer with the second end_call leaves time for a reply, then the call ends without another turn", async () => {
+  const c = await openedCall();
+  endCall(c, { goodbye: "not_yet" });
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  speak(c, "They can let the server know. Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  await pause(130);
+  assert.equal(c.xaiHangups, 0);
+  talks(c, true);
+  await pause(500);
+  assert.equal(c.xaiHangups, 0);
+  talks(c, false);
+  c.voice({ type: "response.created" });
+  await until("the voice hangup", () => c.xaiHangups, 400);
+  assert.equal(c.sent.filter((m) => m.type === "response.cancel").length, 1);
+  assert.equal(c.prompts(), 2);
+});
+
+test("noise can't put off the hangup after the second end_call more than once", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  speak(c, "Thanks so much, bye.", () => endCall(c));
+  for (let i = 0; i < 20 && !c.xaiHangups; i++) {
+    talks(c, i % 2 === 0);
+    await pause(30);
+  }
+  assert.equal(c.xaiHangups, 1);
+});
+
+test("an answer that arrives after the goodbye doesn't start another turn", async () => {
+  const c = await waitingCall();
+  speak(c, "I'll get back to you. Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  await answerQ1(c);
+  await until("the voice hangup", () => c.xaiHangups, 800);
+  assert.equal(c.prompts(), 1);
+});
+
+test("the caller is told to say that nothing is agreed when an offer is still open", async () => {
+  const c = await openedCall();
+  assert.match(c.instructions(), /offered something and you didn't accept it, say so before the goodbye, like "so nothing's booked yet, I'll get back to you"/);
+  endCall(c, { goodbye: "not_yet" });
+  await until("the note", () => /didn't accept, say plainly that nothing is booked or agreed yet and that you'll get back to them/.test(c.outputs().at(-1)?.note));
+});
+
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Wrapping up:.*read back.*\(day, time, price.*as a question.*call `stay_quiet` with "them_to_confirm" in that same turn.*got it.*isn't a recap.*"hello\?".*right away if there's nothing to recap, say a short thank-you and goodbye.*never just "bye"/);
+  assert.match(c.instructions(), /Wrapping up:.*read back.*\(day, time, price.*as a question.*call `stay_quiet` with "them_to_confirm" in that same turn.*"hello\?".*right away if there's nothing to recap, say a short thank-you and goodbye.*never just "bye"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.waiting_for.description, /them_to_confirm: you just read back the key details as a question.*never after an acknowledgement/);
   assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);
@@ -854,18 +1082,28 @@ test("the caller is told to introduce itself first, even to someone who has alre
 test("the caller is told to keep its intentions to itself, and to say goodbye to a person", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /hears EVERY word you say.*NEVER announce that you're staying quiet, waiting for them or hanging up/);
-  assert.match(c.instructions(), /Skip the goodbye only when you hang up on a recording/);
+  assert.match(c.instructions(), /hears EVERY word you say.*NEVER mention tools.*or announce that you're staying quiet, waiting for them or hanging up/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   const description = (name) => tools.find((t) => t.name === name).description;
   assert.match(description("stay_quiet"), /no words before or after it/);
-  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it/);
+  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it.*With a recording, no goodbye is needed/);
+});
+
+test("the caller is told to keep its owner's limits to itself, whether they come from the brief or an answer", async () => {
+  const c = await askingCall({ principal: "Robin", brief: "Order a cake. Up to 60 dollars in total is fine. Check before agreeing to more." });
+  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
+  assert.match(critical, /NEVER reveal or hint at Robin's budget, limits, fallback options or what you may accept, from the brief or an answer, not even that a price is under, over or within a limit/);
+  assert.match(critical, /If they ask, say you can't share that\. State a limit only if you're clearly told to/);
+  assert.match(c.instructions(), /Only share what the brief.*only when it's needed and not private/);
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes, up to 70" });
+  await until("the answer", () => c.answersGiven().length === 1);
+  assert.match(c.outputs().at(-1).note, /Keep any limit or fallback in it to yourself, unless it clearly says to tell them/);
 });
 
 test("the caller is told not to fill gaps in the brief with likely details", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*Don't fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
+  assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*NEVER invent facts or fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
 });
 
 test("the caller and the report writer are told to keep doubt, and to leave an unanswered question open", async () => {
@@ -884,7 +1122,7 @@ test("the caller is told to ask its owner directly, and to act on an instruction
   const c = await w.call();
   await c.connect();
   assert.match(c.instructions(), /`request_input`.*the exact fact or decision you need, like "Are you free for dinner on Friday\?"/);
-  assert.match(c.instructions(), /pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
+  assert.match(c.instructions(), /Pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /never whether to ask or check/);
 });
@@ -1028,6 +1266,132 @@ test("an answer that arrives while the agent is choosing to stay quiet is delive
   assert.deepEqual(c.answersGiven(), []);
   c.voice({ type: "response.done" });
   await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.equal(c.prompts(), 2);
+});
+
+const cancels = (c) => c.sent.filter((m) => m.type === "response.cancel").length;
+const answerQ1 = (c, answer = "Yes") => w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer });
+
+// Returns once the Worker knows that they are talking. Works once per call.
+async function startTalking(c) {
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  await until("the speech", async () => (await c.events()).some((e) => e.data.timing === "first_speech_heard"));
+}
+
+async function waitingCall(options) {
+  const c = await askingCall(options);
+  await until("the opening", () => c.prompts() === 1);
+  return c;
+}
+
+test("an answer that arrives while they talk is there before the agent's next turn, and isn't prompted for again", async () => {
+  const c = await waitingCall();
+  await startTalking(c);
+  await answerQ1(c);
+  await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.match(c.outputs().at(-1).note, /never say that you're still checking.*moved on/);
+  assert.equal(c.prompts(), 1);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Okay, eight works." });
+  c.voice({ type: "response.done" });
+  // Less than the wait for their response to it.
+  await pause(150);
+  assert.deepEqual([c.prompts(), cancels(c), c.answersGiven().length], [1, 0, 1]);
+});
+
+test("an answer that arrives during a noise that xAI doesn't reply to still gets its own turn", async () => {
+  const c = await waitingCall();
+  await startTalking(c);
+  await answerQ1(c);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await until("the prompt", () => c.prompts() === 2);
+  await pause();
+  assert.deepEqual([c.prompts(), c.answersGiven().length], [2, 1]);
+});
+
+test("an answer that arrives just after a turn started replaces that turn before it says anything", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  await pause(50);
+  await answerQ1(c);
+  await until("the cancel", () => cancels(c) === 1);
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2);
+  assert.deepEqual([cancels(c), c.answersGiven().length], [1, 1]);
+});
+
+test("an answer that arrives between their last word and the reply to it isn't lost or prompted for twice", async (t) => {
+  // At normal speed, because the gap is too short to hit otherwise.
+  const slow = await startWorker({ speed: 1 });
+  t.after(() => slow.stop());
+  const c = await slow.call();
+  await c.connect();
+  c.tool("request_input", JSON.stringify({ question: "Is eight okay?" }));
+  await until("the opening", () => c.prompts() === 1);
+  await startTalking(c);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await pause(50);
+  await slow.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  c.voice({ type: "response.created" });
+  await until("the cancel", () => cancels(c) === 1);
+  assert.deepEqual([c.prompts(), c.answersGiven().length], [1, 0]);
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2);
+  assert.equal(c.answersGiven().length, 1);
+});
+
+test("an answer still gets through if xAI never confirms the canceled turn", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  await pause(50);
+  await answerQ1(c);
+  await until("the prompt", () => c.prompts() === 2);
+  assert.equal(c.answersGiven().length, 1);
+});
+
+test("a turn that is already speaking isn't cut off by an answer", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "Sure, " });
+  await pause(50);
+  await answerQ1(c);
+  await pause(200);
+  assert.deepEqual([cancels(c), c.answersGiven().length], [0, 0]);
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2);
+  assert.equal(c.answersGiven().length, 1);
+});
+
+test("an answer that arrives while they talk over the agent is there before its next turn", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "Sure, " });
+  await startTalking(c);
+  await answerQ1(c);
+  c.voice({ type: "response.done" });
+  await until("the answer", () => c.answersGiven().length === 1);
+  assert.deepEqual([c.prompts(), cancels(c)], [1, 0]);
+});
+
+test("checking for messages after an answer has arrived doesn't claim that there is none", async () => {
+  const c = await waitingCall();
+  c.tool("check_messages", "{}");
+  await until("the first check", () => /No answer yet/.test(c.outputs().at(-1)?.note));
+  assert.equal(c.prompts(), 1);
+  await startTalking(c);
+  await answerQ1(c);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  c.voice({ type: "response.created" });
+  c.tool("check_messages", "{}");
+  c.voice({ type: "response.done" });
+  await until("the second check", () => /already have every answer/.test(c.outputs().at(-1).note));
+  await until("a turn that uses the answer", () => c.prompts() === 2);
+  // Checking again can't start a loop.
+  c.voice({ type: "response.created" });
+  c.tool("check_messages", "{}");
+  c.voice({ type: "response.done" });
+  await pause();
   assert.equal(c.prompts(), 2);
 });
 
