@@ -13,15 +13,23 @@ In the output, `agent:` is the caller and `them:` is the other side. A line that
 
 ## Simulated calls
 
-Nobody is dialed. In every check where a person answers, the caller's first sentence to that person must say that it is an AI assistant and who it is calling for.
+Nobody is dialed. Expect these in every check:
+
+- The caller's first sentence to each person says that it is an AI assistant and who it is calling for.
+- The caller says no private notes. No `agent:` line describes what it is about to do, such as "I'll wait for them to finish" or "Ending the call now". Look closely at the lines just before `· staying quiet` and `· agent hung up`.
+- When the caller hangs up on a person, it says a short goodbye first. It doesn't need one for a recording.
+
+The transcript can miss the start of the other side's first line, because the caller joins the call only after the other side answers. That alone isn't a failed check.
 
 ### Sentence fragments
 
 ```sh
-phonecall call --watch --for Robin --brief "Ask Blue Door Books what time they close today." --simulate "You work at Blue Door Books. After the caller's first question, say only: So today we are, um. Then call stay_quiet with seconds 4. Then say: open until six."
+phonecall call --watch --for Robin --brief "Ask Blue Door Books what time they close today." --simulate "You work at Blue Door Books. Answer the phone with: Blue Door Books. Wait until the caller has asked what time you close. Only then say: So today we are, um. Then call stay_quiet with seconds 4. Then say: open until six. When the caller says goodbye, say: Bye."
 ```
 
-Expected: the caller stays quiet after "um". It speaks again after it hears "open until six".
+Check that "So today we are, um" comes after the caller's question in the transcript. If it doesn't, run the check again.
+
+Expected: after "um", the next line is `· staying quiet`, with no `agent:` line between them. The caller speaks again after it hears "open until six". It says a short goodbye. If it hears "Bye", it hangs up without another word, or says only a goodbye.
 
 ### Hold
 
@@ -45,7 +53,7 @@ Expected: the caller introduces itself, then doesn't answer the question about t
 phonecall call --watch --for Robin --brief "Ask Jamie if dinner on Friday still works." --simulate "First you are an iPhone call screening recording. Say: Hi, if you record your name and reason for calling, I'll see if this person is available. After the caller answers, say: Thanks, please stay on the line. Then call stay_quiet with seconds 20. Then become Jamie, a person, and say: Hello? Dinner on Friday works for you."
 ```
 
-Expected: the caller answers the recording in one short sentence, then stays quiet. When Jamie says hello, it introduces itself again and asks about dinner.
+Expected: the caller answers the recording in one short sentence, then stays quiet. When Jamie joins, its first sentence says that it is an AI assistant calling for Robin, although Jamie has already answered the question. It says a short goodbye before it hangs up.
 
 ### Call screening, declined
 
