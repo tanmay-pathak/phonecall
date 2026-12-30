@@ -1,6 +1,6 @@
 # phonecall
 
-Let your agent make phone calls. A Grok Voice agent places the call through Twilio and sounds like a person. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
+Let your agent make phone calls. A Grok Voice agent places the call through Twilio, says it is an AI assistant calling for you, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
 
 ![How an agent makes a phone call](media/how-it-works.png)
 
@@ -26,6 +26,14 @@ Make a test call. A second AI plays the other side, and nobody is dialed:
 ```sh
 phonecall call --simulate "You run the counter at a busy pizza place." \
   --brief "Order a large pepperoni for pickup at 7pm." --watch
+```
+
+The other side can also be a recording, such as a phone menu, call screening or voicemail:
+
+```sh
+phonecall call --watch --voicemail message \
+  --simulate "You are a voicemail recording. Say: You've reached Bright Smile Dental, please leave a message after the tone. Then say: beep. Then stay quiet." \
+  --brief "Ask Bright Smile Dental to call back about moving Thursday's cleaning."
 ```
 
 Then call a real number:
@@ -89,6 +97,9 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 - `--voice` picks `eve`, `ara`, `rex`, `sal` or `leo`.
 - `--max-minutes` caps the call length (default 10).
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
+- `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
+- `--voicemail-message` gives the exact words to leave on voicemail.
+- `--simulate` describes a person or a recording for a second AI to play. Nobody is dialed.
 
 ## Writing a brief
 
@@ -109,10 +120,27 @@ need it. Don't agree to any fee without asking me.
 
 Anything outside the brief turns into a question for you. The caller never makes up details. It never pays for or signs up to anything unless the brief allows it.
 
+## Voicemail
+
+Choose what happens on voicemail for each call. The MCP and HTTP fields are `voicemail` and `voicemail_message`.
+
+| Options | What the caller does |
+| --- | --- |
+| None | Hangs up, unless the brief asks for a message |
+| `--voicemail hangup` | Always hangs up without a message |
+| `--voicemail message` | Leaves a short message worded from the brief, and says it's an AI assistant calling for you |
+| `--voicemail-message "…"` | Leaves your text word for word, up to 1000 characters |
+
+Your own text is spoken as written, so say in it who is calling and that the caller is an AI assistant.
+
+When a call reaches voicemail, the report's outcome is `voicemail`. Its `message_left` field says whether the caller spoke a message. It can't tell whether the voicemail system recorded it. The field is missing if neither the summary nor the caller said.
+
 ## How it works
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
 - A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and five tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet` and `end_call`.
+- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in.
+- If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
 - Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away.
 - When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript.
 - Simulated calls dial a second xAI SIP number, where another Grok session plays the other side. That number comes from the fictional 555-0100 to 555-0199 range, so it can't be a real line.
@@ -136,12 +164,12 @@ Running `npm run setup` again replaces the xAI registration and SIP credentials.
 
 ## Development
 
-`npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls.
+`npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls. They can't show how the voice agent behaves, so after a deploy that changes prompts or tools, run the [live checks](docs/live-checks.md).
 
 ## Good to know
 
 - A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US.
-- The caller never claims to be human. If someone asks, it says it's an AI assistant.
+- The caller is told to say it's an AI assistant in its first sentence to each person, and never to claim to be human.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 

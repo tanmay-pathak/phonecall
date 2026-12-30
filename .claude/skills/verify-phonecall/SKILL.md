@@ -22,4 +22,4 @@ To run one test, use `node --test --test-name-pattern="watch" tests/call.test.mj
 - `tests/fakes.mjs` answers every request that leaves the Worker, as Twilio or xAI. A request with no fake fails the run. Pass `fakes` to `w.call()` to change an answer for one call.
 - `tests/worker.ts` wraps the Worker so tests can seed storage, restart an object and fire its alarm. It runs `setTimeout` and request timeouts 20 times faster. Alarms keep real time, so tests fire them with `fireAlarm()`.
 
-The fakes can't show how real Twilio, xAI or audio behave. Say so when a change depends on that.
+The fakes can't show how real Twilio, xAI or audio behave. Say so when a change depends on that, and point to `docs/live-checks.md`, which a person runs after a deploy.
