@@ -1,0 +1,71 @@
+// The real Worker, plus what tests need: faster timers, and a way to seed storage and fire the alarm.
+import { env } from "cloudflare:workers";
+import worker, { CallJob as RealCallJob, Registry as RealRegistry } from "../src/index";
+import type { Job, JobStatus } from "../src/types";
+
+// Every timer runs this many times faster, so a 60 second timeout takes 3 seconds.
+const SPEED = Number((env as unknown as { TEST_SPEED?: string }).TEST_SPEED ?? 20);
+const realSetTimeout = globalThis.setTimeout;
+const realAbortTimeout = AbortSignal.timeout;
+globalThis.setTimeout = ((fn: () => void, ms = 0) => realSetTimeout(fn, ms / SPEED)) as typeof setTimeout;
+AbortSignal.timeout = (ms) => realAbortTimeout.call(AbortSignal, Math.ceil(ms / SPEED));
+
+export class CallJob extends RealCallJob {
+  async storedJob() {
+    return (await this.ctx.storage.get<Job>("job")) ?? null;
+  }
+
+  async storeJob(job: Job) {
+    await this.ctx.storage.put("job", job);
+  }
+
+  async deleteAlarm() {
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  async alarmAt() {
+    return this.ctx.storage.getAlarm();
+  }
+
+  async everythingStored() {
+    const tables = ["events", "questions"].map((t) => this.ctx.storage.sql.exec(`SELECT * FROM ${t}`).toArray());
+    return JSON.stringify([tables, [...(await this.ctx.storage.list())]]);
+  }
+
+  // Moves everything so far into the past, so a scripted call looks as long as a real one.
+  async age(ms: number) {
+    this.ctx.storage.sql.exec(`UPDATE events SET at = at - ?`, ms);
+    this.ctx.storage.sql.exec(`UPDATE questions SET asked_at = asked_at - ?, answered_at = answered_at - ?`, ms, ms);
+    const { job } = this;
+    if (!job) return;
+    job.createdAt -= ms;
+    if (job.answeredAt) job.answeredAt -= ms;
+    if (job.endedAt) job.endedAt -= ms;
+    await this.storeJob(job);
+  }
+
+  async restart() {
+    await this.ctx.storage.sync();
+    this.ctx.abort("test restart");
+  }
+
+  async fireAlarm() {
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+}
+
+export class Registry extends RealRegistry {
+  age(id: string, ms: number) {
+    this.ctx.storage.sql.exec(`UPDATE jobs SET created_at = created_at - ? WHERE id = ?`, ms, id);
+  }
+
+  expireSessions() {
+    this.ctx.storage.sql.exec(`UPDATE sessions SET expires_at = ?`, Date.now());
+  }
+
+  storeStatus(id: string, status: JobStatus) {
+    this.ctx.storage.sql.exec(`UPDATE jobs SET status = ? WHERE id = ?`, status, id);
+  }
+}
+
+export default worker;

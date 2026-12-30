@@ -1,4 +1,4 @@
-import type { Env, JobEvent } from "./types";
+import type { Env, JobEvent, Voicemail } from "./types";
 
 const E164 = /^\+[1-9]\d{7,14}$/;
 
@@ -19,6 +19,18 @@ export interface StartRequest {
   max_minutes?: number;
   answer_timeout?: number;
   simulate?: string;
+  voicemail?: string;
+  voicemail_message?: string;
+  listen?: boolean;
+}
+
+function parseVoicemail({ voicemail: action, voicemail_message: text }: StartRequest): { voicemail?: Voicemail } | { error: string } {
+  if (action !== undefined && action !== "hangup" && action !== "message") return { error: "voicemail must be hangup or message" };
+  if (text === undefined) return { voicemail: action && { action } };
+  if (typeof text !== "string" || !text.trim()) return { error: "voicemail_message must be text" };
+  if (text.length > 1000) return { error: "voicemail_message is too long (1000 chars max)" };
+  if (action === "hangup") return { error: "voicemail_message can't be used with voicemail hangup" };
+  return { voicemail: { action: "message", text: text.trim() } };
 }
 
 export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string } | { error: string; status: number }> {
@@ -28,6 +40,9 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
   if (!input.principal && !env.PRINCIPAL_NAME) return { error: "say who the call is for: pass `for`, or set the PRINCIPAL_NAME secret", status: 400 };
   if (typeof input.brief !== "string" || !input.brief.trim()) return { error: "brief is required", status: 400 };
   if (input.brief.length > 8000) return { error: "brief is too long (8000 chars max)", status: 400 };
+  if (input.listen !== undefined && typeof input.listen !== "boolean") return { error: "listen must be true or false", status: 400 };
+  const parsed = parseVoicemail(input);
+  if ("error" in parsed) return { error: parsed.error, status: 400 };
   const id = `job_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const result = await job(env, id).start({
     id,
@@ -40,6 +55,8 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
     maxMinutes: input.max_minutes,
     answerTimeoutSec: input.answer_timeout,
     simulate,
+    voicemail: parsed.voicemail,
+    listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
   });
   return "error" in result ? { error: result.error, status: 502 } : { job_id: id };
 }
@@ -77,8 +94,12 @@ export function describe(e: JobEvent): string | null {
       return `↳ ${d.id}: ${d.answer}${d.late ? " (late)" : ""}`;
     case "input_timeout":
       return `! ${d.id} timed out without an answer`;
+    case "dtmf":
+      return `# pressed ${d.pressed ?? "unknown keys"}`;
+    case "quiet":
+      return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
-      return `· agent hung up: ${d.outcome}`;
+      return `· agent hung up: ${d.outcome}${d.message_left === undefined ? "" : d.message_left ? ", left a message" : ", no message left"}`;
     case "error":
       return `! ${d.message}`;
     default:

@@ -19,7 +19,7 @@ export function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function hmac(hash: "SHA-1" | "SHA-256", key: Uint8Array, data: string): Promise<string> {
+export async function hmac(hash: "SHA-1" | "SHA-256", key: Uint8Array, data: string): Promise<string> {
   const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash }, false, ["sign"]);
   return b64(await crypto.subtle.sign("HMAC", k, enc.encode(data)));
 }

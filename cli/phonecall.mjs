@@ -22,7 +22,10 @@ call options
   --voice <id>             eve, ara, rex, sal or leo (default: eve)
   --max-minutes <n>        hard limit on call length (default 10)
   --answer-timeout <sec>   how long the caller waits for a reply to a question (default 60)
-  --simulate <persona>     test call: a second AI plays the person you're calling; nobody is dialed
+  --voicemail <action>     hangup, or message to leave one (default: hangup, unless the brief asks for a message)
+  --voicemail-message <text>  leave exactly this message on voicemail
+  --simulate <persona>     test call: a second AI plays a person or a recording; nobody is dialed
+  --listen, --no-listen    allow listening live in the web app, or not (default: the server's LISTEN, normally on)
   --watch                  start watching right away
 
 watch prints live progress to stderr and exits with one JSON line on stdout:
@@ -76,9 +79,11 @@ function describe(e) {
     case "input_timeout":
       return `! ${d.id} timed out without an answer`;
     case "dtmf":
-      return `# pressed ${JSON.stringify(d)}`;
+      return `# pressed ${d.pressed ?? "unknown keys"}`;
+    case "quiet":
+      return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
-      return `· agent hung up: ${d.outcome}${d.notes ? ` (${d.notes})` : ""}`;
+      return `· agent hung up: ${d.outcome}${d.message_left === undefined ? "" : d.message_left ? ", left a message" : ", no message left"}${d.notes ? ` (${d.notes})` : ""}`;
     case "error":
       return `! ${d.message}`;
     default:
@@ -107,6 +112,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const { values: opt, positionals: pos } = parseArgs({
   args: rest,
   allowPositionals: true,
+  allowNegative: true,
   options: {
     brief: { type: "string" },
     "brief-file": { type: "string" },
@@ -116,6 +122,9 @@ const { values: opt, positionals: pos } = parseArgs({
     "max-minutes": { type: "string" },
     "answer-timeout": { type: "string" },
     simulate: { type: "string" },
+    voicemail: { type: "string" },
+    "voicemail-message": { type: "string" },
+    listen: { type: "boolean" },
     watch: { type: "boolean" },
     verbose: { type: "boolean", short: "v" },
     limit: { type: "string" },
@@ -136,11 +145,16 @@ switch (cmd) {
       max_minutes: opt["max-minutes"] ? Number(opt["max-minutes"]) : undefined,
       answer_timeout: opt["answer-timeout"] ? Number(opt["answer-timeout"]) : undefined,
       simulate: opt.simulate,
+      voicemail: opt.voicemail,
+      voicemail_message: opt["voicemail-message"],
+      listen: opt.listen,
     });
+    const page = `${config().url}/calls/${r.job_id}`;
     if (opt.watch) {
       console.error(`job ${r.job_id}`);
+      console.error(`follow it live: ${page}`);
       await watch(r.job_id, opt.verbose);
-    } else out({ job_id: r.job_id, next: `phonecall watch ${r.job_id}` });
+    } else out({ job_id: r.job_id, next: `phonecall watch ${r.job_id}`, page });
     break;
   }
   case "watch":

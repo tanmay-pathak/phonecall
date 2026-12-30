@@ -1,10 +1,26 @@
 import { DurableObject } from "cloudflare:workers";
-import { callerInstructions, callerTools, simulatedCalleeInstructions, summaryPrompt } from "./prompt";
-import type { Env, Job, JobEvent, JobStatus, Question, Report } from "./types";
+import { Live, unknownCall } from "./live";
+import { callerInstructions, callerTools, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import type { CallView } from "./protocol";
+import type { Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
 // Rough speaking rate, used to wait for the goodbye to finish playing before hanging up.
 const MS_PER_CHAR = 70;
+// How far past that estimate to wait for xAI to report that playback finished.
+const PLAYBACK_GRACE_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+const SUMMARY_TIMEOUT_MS = 30_000;
+// While a call is live, the alarm checks this often that someone is still talking to the callee.
+const CHECK_MS = 30_000;
+const JOIN_MS = 20_000;
+// When the callee hangs up, xAI may close its socket just before Twilio's final callback arrives.
+const VOICE_CLOSED_GRACE_MS = 3_000;
+const HANGUP_CHECK_MS = 10_000;
+const FINALIZE_RETRY_MS = 60_000;
+const MAX_PRESSES_PER_PROMPT = 4;
+// Kept out of the job, because reports return the job.
+const STREAM_SECRET = "streamSecret";
 
 export interface StartInput {
   id: string;
@@ -17,13 +33,43 @@ export interface StartInput {
   maxMinutes?: number;
   answerTimeoutSec?: number;
   simulate?: string;
+  voicemail?: Voicemail;
+  listen?: boolean;
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(n)));
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const isObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 const send = (ws: WebSocket | null, msg: unknown) => ws?.send(JSON.stringify(msg));
+
+const toolOutput = (callId: string, result: unknown) => ({
+  type: "conversation.item.create",
+  item: { type: "function_call_output", call_id: callId, output: JSON.stringify(result) },
+});
+
+function parseArgs(json: string): { parsed: unknown; args: Record<string, any> } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json || "{}");
+  } catch {}
+  return { parsed, args: isObject(parsed) ? parsed : {} };
+}
+
+const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+// xAI doesn't document the arguments of its send_dtmf tool, so accept any likely field. Null means unknown.
+function pressedKeys(args: Record<string, any>): string | null {
+  for (const name of ["digits", "digit", "keys", "key", "tones", "tone", "dtmf", "event", "value"]) {
+    const keys = [args[name] ?? ""].flat().join("").replace(/\s/g, "");
+    if (/^[0-9a-dw*#,]+$/i.test(keys)) return keys;
+  }
+  return null;
+}
+
+// Adds the pressed keys to a keypress, whatever shape xAI sent.
+const readable = (e: JobEvent): JobEvent => (e.type === "dtmf" ? { ...e, data: { ...e.data, pressed: pressedKeys(e.data) } } : e);
 
 // One phone call: dials through Twilio, runs the Grok voice session, collects questions and the transcript.
 export class CallJob extends DurableObject<Env> {
@@ -34,12 +80,44 @@ export class CallJob extends DurableObject<Env> {
   userSpeaking = false;
   responseStartedAt = 0;
   audioEndsAt = 0;
+  audioPlaying = false;
   hangupPending = false;
+  hangupTimer: ReturnType<typeof setTimeout> | null = null;
+  // The call should be over by now: a hangup was sent, or the voice session is gone.
+  ending = false;
+  joining = false;
+  simJoining = false;
   openerTimer: ReturnType<typeof setTimeout> | null = null;
+  quietTimer: ReturnType<typeof setTimeout> | null = null;
+  simTimer: ReturnType<typeof setTimeout> | null = null;
+  simAudioEndsAt = 0;
   queue: Answer[] = [];
+  // Everything heard since the last keypress. Menu steps can share an ending, like "press 1 to confirm".
+  unansweredPrompt = "";
+  pressesByPrompt = new Map<string, number>();
   waiters = new Set<() => void>();
   seenTypes = new Set<string>();
   finalizing: Promise<void> | null = null;
+  // What the agent has said so far in its current turn.
+  partial = "";
+  live = new Live({
+    catchUp: (after, audio) => [
+      {
+        type: "hello",
+        now: Date.now(),
+        call: this.callView(),
+        audio,
+        partial: this.partial,
+        speaking: this.userSpeaking,
+      },
+      ...this.events(after)
+        .filter((e) => e.type !== "debug")
+        .map((event) => ({ type: "event" as const, event })),
+    ],
+    sessionExpiry: async (session) => this.registry().sessionExpiry(session),
+    callSid: () => this.job?.twilioCallSid,
+    streamJoined: () => this.ctx.waitUntil(this.ctx.storage.delete(STREAM_SECRET)),
+  });
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -47,6 +125,17 @@ export class CallJob extends DurableObject<Env> {
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, question TEXT, status TEXT, answer TEXT, asked_at INTEGER, answered_at INTEGER)`);
     ctx.blockConcurrencyWhile(async () => {
       this.job = (await ctx.storage.get<Job>("job")) ?? null;
+      if (!this.job) return;
+      if (this.job.status === "done") return this.live.callEnded(!!this.job.listen);
+      // Versions before this one saved a finished call as "ended", with its report.
+      if (this.job.status === "ended" && this.job.report) {
+        this.job.status = "done";
+        await this.save();
+      }
+      if (this.job.status === "ended") this.live.callEnded(!!this.job.listen);
+      else if (this.job.listen) await this.resumeStream();
+      // A restart lost the voice session or an unfinished ending. The alarm picks up from here.
+      await ctx.storage.setAlarm(Date.now());
     });
   }
 
@@ -59,9 +148,15 @@ export class CallJob extends DurableObject<Env> {
   }
 
   private emit(type: string, data: Record<string, unknown> = {}) {
-    this.ctx.storage.sql.exec(`INSERT INTO events (at, type, data) VALUES (?, ?, ?)`, Date.now(), type, JSON.stringify(data));
+    const at = Date.now();
+    const { seq } = this.ctx.storage.sql.exec<{ seq: number }>(`INSERT INTO events (at, type, data) VALUES (?, ?, ?) RETURNING seq`, at, type, JSON.stringify(data)).one();
+    if (type !== "debug") this.live.send({ type: "event", event: readable({ seq, at, type, data }) });
     for (const wake of this.waiters) wake();
     this.waiters.clear();
+  }
+
+  private get over() {
+    return this.job?.status === "ended" || this.job?.status === "done";
   }
 
   private setStatus(status: JobStatus, extra: Record<string, unknown> = {}) {
@@ -75,7 +170,8 @@ export class CallJob extends DurableObject<Env> {
     return this.ctx.storage.sql
       .exec<{ seq: number; at: number; type: string; data: string }>(`SELECT * FROM events WHERE seq > ? ORDER BY seq`, after)
       .toArray()
-      .map((r) => ({ seq: r.seq, at: r.at, type: r.type, data: JSON.parse(r.data) }));
+      .map((r) => ({ seq: r.seq, at: r.at, type: r.type, data: JSON.parse(r.data) }))
+      .map(readable);
   }
 
   private questions(status?: Question["status"]): Question[] {
@@ -92,7 +188,46 @@ export class CallJob extends DurableObject<Env> {
     }));
   }
 
+  private callView(): CallView {
+    const { id, to, brief, agentName, principal, simulate, status, createdAt, answeredAt, endedAt, answerTimeoutSec, report } = this.job!;
+    return { id, to, brief, agentName, principal, simulated: !!simulate, status, createdAt, answeredAt: answeredAt ?? null, endedAt: endedAt ?? null, answerTimeoutSec, report: report ?? null };
+  }
+
+  private setPartial(text: string) {
+    if (this.partial === text) return;
+    this.partial = text;
+    this.live.send({ type: "partial", text });
+  }
+
+  private setSpeaking(active: boolean) {
+    if (this.userSpeaking === active) return;
+    this.userSpeaking = active;
+    this.live.send({ type: "speaking", active });
+  }
+
   // ---- API ----
+
+  // Objects are often unloaded while a phone rings, before the audio stream has joined.
+  private async resumeStream() {
+    const secret = await this.ctx.storage.get<string>(STREAM_SECRET);
+    if (!secret) return this.live.streamLost();
+    this.live.expectStream(secret);
+    if (this.job?.answeredAt) this.live.answered();
+  }
+
+  // WebSockets, passed on by the Worker after it has checked who is asking.
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const session = req.headers.get("X-Session");
+    if (url.pathname === "/stream") return this.live.receiveStream();
+    if (!session) return new Response("not found", { status: 404 });
+    if (!this.job) return unknownCall();
+    return this.live.view(url.pathname === "/audio" ? "audio" : "events", session, Number(url.searchParams.get("after")), this.job.status === "done");
+  }
+
+  signOut(session: string | null) {
+    this.live.signOut(session);
+  }
 
   async start(input: StartInput): Promise<{ ok: true } | { error: string }> {
     if (this.job) return { error: "job already exists" };
@@ -107,22 +242,32 @@ export class CallJob extends DurableObject<Env> {
       maxMinutes: clamp(input.maxMinutes ?? 10, 1, 30),
       answerTimeoutSec: clamp(input.answerTimeoutSec ?? 60, 10, 300),
       simulate: input.simulate,
+      voicemail: input.voicemail,
+      listen: input.listen,
       origin: input.origin,
       status: "dialing",
       createdAt: Date.now(),
     };
     await this.save();
+    await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     await this.registry().add(this.job.id, this.job.to, this.job.brief);
     this.emit("status", { status: "dialing", to: this.job.to, simulated: !!this.job.simulate });
-    // Backstop in case Twilio's final status callback never arrives.
-    await this.ctx.storage.setAlarm(Date.now() + (this.job.maxMinutes + 5) * 60_000);
 
     // When the callee answers, Twilio bridges them to our xAI SIP number; the header tells the webhook which job it is.
     const agentUri = `sip:${env.TWILIO_PHONE_NUMBER}@sip.voice.x.ai;transport=tls?X-Job-Id=${this.job.id}`;
+    // Forks a copy of the audio. Twilio goes on to <Dial> without waiting for it.
+    const secret = this.job.listen ? crypto.randomUUID() + crypto.randomUUID() : null;
+    if (secret) {
+      await this.ctx.storage.put(STREAM_SECRET, secret);
+      this.live.expectStream(secret);
+    }
+    const stream = secret
+      ? `<Start><Stream url="${xml(this.job.origin.replace(/^http/, "ws"))}/twilio/stream/${this.job.id}" track="both_tracks"><Parameter name="secret" value="${secret}"/></Stream></Start>`
+      : "";
     const params = new URLSearchParams({
       From: env.TWILIO_PHONE_NUMBER,
       To: this.job.simulate ? `sip:${env.SIM_NUMBER}@sip.voice.x.ai;transport=tls?X-Sim-Job=${this.job.id}` : this.job.to,
-      Twiml: `<Response><Dial><Sip username="${xml(env.SIP_USERNAME)}" password="${xml(env.SIP_PASSWORD)}">${xml(agentUri)}</Sip></Dial></Response>`,
+      Twiml: `<Response>${stream}<Dial><Sip username="${xml(env.SIP_USERNAME)}" password="${xml(env.SIP_PASSWORD)}">${xml(agentUri)}</Sip></Dial></Response>`,
       StatusCallback: `${this.job.origin}/twilio/status/${this.job.id}`,
       StatusCallbackMethod: "POST",
       Timeout: "30",
@@ -133,26 +278,49 @@ export class CallJob extends DurableObject<Env> {
       params.set("SipAuthUsername", env.SIP_USERNAME);
       params.set("SipAuthPassword", env.SIP_PASSWORD);
     }
-    const res = await this.twilio("Calls.json", params);
-    const body = await res.json<{ sid?: string; message?: string }>();
-    if (!res.ok || !body.sid) {
-      this.emit("error", { message: `Twilio refused the call: ${body.message ?? res.status}` });
+    const dialed = await this.dial(params);
+    if ("error" in dialed) {
+      this.emit("error", { message: `Twilio refused the call: ${dialed.error}` });
+      await this.endPhoneLeg();
       await this.finalize("failed");
-      return { error: body.message ?? `twilio ${res.status}` };
+      return dialed;
     }
-    this.job.twilioCallSid = body.sid;
+    this.job.twilioCallSid = dialed.sid;
     await this.save();
+    if (this.ending) await this.endPhoneLeg();
     return { ok: true };
   }
 
+  private async dial(params: URLSearchParams): Promise<{ sid: string } | { error: string }> {
+    try {
+      const res = await this.twilio("Calls.json", params);
+      const body = await res.json<{ sid?: string; message?: string }>().catch(() => null);
+      return res.ok && body?.sid ? { sid: body.sid } : { error: body?.message ?? `twilio ${res.status}` };
+    } catch (err) {
+      return { error: String(err) };
+    }
+  }
+
   async twilioStatus(p: Record<string, string>) {
-    if (!this.job || this.job.status === "done") return;
+    if (!this.job) return;
     const s = p.CallStatus;
+    if (this.over) {
+      // Twilio can place a call even when the dial request fails.
+      if (!TERMINAL.has(this.job.twilioStatus ?? "") && !TERMINAL.has(s)) await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
+      return;
+    }
+    this.job.twilioCallSid ??= p.CallSid;
     this.job.twilioStatus = s;
-    if (s === "ringing") this.setStatus("ringing");
+    if (s === "ringing" && this.job.status === "dialing") this.setStatus("ringing");
     else if (s === "in-progress") {
-      this.job.answeredAt = Date.now();
+      this.job.answeredAt ??= Date.now();
       this.setStatus("connected");
+      this.live.answered();
+      if (this.job.phoneEnded) {
+        // A Twilio cancel doesn't end an answered call.
+        this.job.phoneEnded = false;
+        await this.endPhoneLeg();
+      }
     } else if (TERMINAL.has(s)) {
       this.job.durationSec = Number(p.CallDuration ?? 0);
       await this.save();
@@ -163,31 +331,56 @@ export class CallJob extends DurableObject<Env> {
   }
 
   async attach(callId: string, role: "agent" | "sim", sipHeaders: string[]): Promise<{ ok: true } | { error: string }> {
-    if (!this.job || this.job.status === "done" || this.job.status === "ended") return { error: "no live job" };
-    if (role === "agent" ? this.agent : this.sim) return { error: "already attached" };
+    if (!this.job || this.over) return { error: "no live job" };
+    if (role === "agent" ? this.agent || this.joining : this.sim || this.simJoining) return { error: "already attached" };
     this.emit("debug", { sip_leg: role, sip_headers: sipHeaders });
     if (role === "agent") this.job.xaiCallId = callId;
     else this.job.simCallId = callId;
-    await this.save();
-
-    const res = await fetch(`https://api.x.ai/v1/realtime?call_id=${encodeURIComponent(callId)}`, {
-      headers: { Upgrade: "websocket", Authorization: `Bearer ${this.env.XAI_API_KEY}` },
-    });
-    const ws = res.webSocket;
-    if (!ws) {
-      this.emit("error", { message: `xAI realtime connect failed (${role}): ${res.status} ${(await res.text()).slice(0, 200)}` });
+    if (role === "agent") this.joining = true;
+    else this.simJoining = true;
+    let ws: WebSocket;
+    try {
+      await this.save();
+      ws = await this.openVoice(callId);
+    } catch (err) {
+      this.emit("error", { message: `xAI realtime connect failed (${role}): ${String(err)}` });
+      this.ending = true;
+      await this.endPhoneLeg();
       return { error: "xai connect failed" };
+    } finally {
+      if (role === "agent") this.joining = false;
+      else this.simJoining = false;
     }
     ws.accept();
+    if (this.over) {
+      ws.close(1000, "call ended");
+      return { error: "no live job" };
+    }
     if (role === "agent") {
       this.agent = ws;
-      await this.registry().update(this.job.id, { attached: true });
       this.setupAgent(ws);
+      await this.registry().update(this.job.id, { attached: true });
     } else {
       this.sim = ws;
       this.setupSim(ws);
     }
     return { ok: true };
+  }
+
+  private async openVoice(callId: string): Promise<WebSocket> {
+    // Not AbortSignal.timeout(): the signal must not fire on the open socket later.
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(new Error("timed out")), REQUEST_TIMEOUT_MS);
+    try {
+      const res = await fetch(`https://api.x.ai/v1/realtime?call_id=${encodeURIComponent(callId)}`, {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${this.env.XAI_API_KEY}` },
+        signal: abort.signal,
+      });
+      if (!res.webSocket) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+      return res.webSocket;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async watch(after: number, timeoutMs: number) {
@@ -223,6 +416,7 @@ export class CallJob extends DurableObject<Env> {
 
   async hangup() {
     if (!this.job) return { error: "unknown job" };
+    if (this.over) return { ok: true };
     this.emit("status", { status: "hangup_requested" });
     await this.endCall();
     return { ok: true };
@@ -241,10 +435,26 @@ export class CallJob extends DurableObject<Env> {
   }
 
   async alarm() {
-    if (this.job && this.job.status !== "done") {
-      await this.endCall();
-      await this.finalize("timeout");
+    const job = this.job;
+    if (!job) return;
+    if (job.status === "done") {
+      await this.registry().update(job.id, { status: "done" });
+      return;
     }
+    const answered = job.answeredAt || job.xaiCallId;
+    if (job.status === "ended" || job.phoneEnded) return this.finalize(answered ? "completed" : "canceled");
+    const now = Date.now();
+    if (now >= job.createdAt + (job.maxMinutes + 5) * 60_000) {
+      await this.endPhoneLeg();
+      return this.finalize("timeout");
+    }
+    await this.ctx.storage.setAlarm(now + CHECK_MS);
+    const voiceMissing = !this.agent && !this.joining && (job.xaiCallId || (job.answeredAt && now - job.answeredAt > JOIN_MS));
+    if (voiceMissing && !this.ending) {
+      this.emit("error", { message: "The voice session was lost while the phone call was still live. Hanging up the phone." });
+      this.ending = true;
+    }
+    if (this.ending) await this.endPhoneLeg();
   }
 
   // ---- Voice session ----
@@ -254,10 +464,16 @@ export class CallJob extends DurableObject<Env> {
     ws.addEventListener("message", (m) => {
       if (typeof m.data === "string") this.onAgentEvent(JSON.parse(m.data));
     });
-    ws.addEventListener("close", (e) => {
+    const closed = (code?: number) => {
+      if (this.agent !== ws) return;
       this.agent = null;
-      this.emit("status", { status: "voice_session_closed", code: e.code });
-    });
+      this.setPartial("");
+      this.setSpeaking(false);
+      this.emit("status", { status: "voice_session_closed", code });
+      this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + VOICE_CLOSED_GRACE_MS));
+    };
+    ws.addEventListener("close", (e) => closed(e.code));
+    ws.addEventListener("error", () => closed());
     send(ws, {
       type: "session.update",
       session: {
@@ -275,26 +491,58 @@ export class CallJob extends DurableObject<Env> {
 
   // The transcript records what our agent heard, so a simulated call exercises the same path as a real one.
   private setupSim(ws: WebSocket) {
+    ws.addEventListener("message", (m) => {
+      if (typeof m.data === "string") this.onSimEvent(JSON.parse(m.data));
+    });
     ws.addEventListener("close", () => {
       this.sim = null;
     });
     send(ws, {
       type: "session.update",
-      session: { instructions: simulatedCalleeInstructions(this.job!.simulate!), voice: "rex", turn_detection: { type: "server_vad" } },
+      session: {
+        instructions: simulatedCalleeInstructions(this.job!.simulate!),
+        voice: "rex",
+        turn_detection: { type: "server_vad" },
+        tools: simulatedCalleeTools,
+      },
     });
     send(ws, { type: "response.create" });
   }
 
+  private onSimEvent(e: any) {
+    if (this.over) return;
+    if (e.type === "response.created") this.clearSimTimer();
+    else if (e.type === "response.output_audio_transcript.done") this.simAudioEndsAt = Date.now() + (e.transcript?.length ?? 0) * MS_PER_CHAR;
+    else if (e.type === "response.function_call_arguments.done" && e.name === "stay_quiet") {
+      const { args } = parseArgs(e.arguments);
+      this.clearSimTimer();
+      send(this.sim, toolOutput(e.call_id, { ok: true }));
+      const seconds = Math.min(Number(args.seconds), 60);
+      if (!(seconds > 0)) return;
+      const wait = Math.max(this.simAudioEndsAt - Date.now(), 0) + seconds * 1000;
+      this.simTimer = setTimeout(() => send(this.sim, { type: "response.create" }), wait);
+    }
+  }
+
+  private clearSimTimer() {
+    if (this.simTimer) clearTimeout(this.simTimer);
+    this.simTimer = null;
+  }
+
   private onAgentEvent(e: any) {
     // Events still buffered after the call ended were never heard by anyone.
-    if (!this.job || this.job.status === "ended" || this.job.status === "done") return;
+    if (!this.job || this.over) return;
     switch (e.type) {
       case "response.created":
         this.responseActive = true;
         this.responseStartedAt = Date.now();
+        this.setPartial("");
+        this.clearQuietTimer();
+        break;
+      case "response.output_audio_transcript.delta":
+        if (typeof e.delta === "string") this.setPartial(this.partial + e.delta);
         break;
       case "response.output_audio.delta":
-      case "response.output_audio_transcript.delta":
       case "response.function_call_arguments.delta":
       case "input_audio_buffer.append":
       case "ping":
@@ -303,9 +551,23 @@ export class CallJob extends DurableObject<Env> {
         const text = e.transcript?.trim();
         if (!text) break;
         this.emit("said", { who: "agent", text });
+        this.setPartial("");
         this.audioEndsAt = Math.max(this.audioEndsAt, this.responseStartedAt + text.length * MS_PER_CHAR);
         break;
       }
+      case "output_audio_buffer.started":
+        this.audioPlaying = true;
+        break;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared":
+        this.audioPlaying = false;
+        this.audioEndsAt = Date.now();
+        if (this.hangupTimer && !this.ending) {
+          clearTimeout(this.hangupTimer);
+          this.hangupTimer = null;
+          this.scheduleHangup();
+        }
+        break;
       case "conversation.item.added": {
         // xAI puts the caller's transcript on the committed user item; there is no separate transcription event.
         const item = e.item ?? {};
@@ -315,15 +577,18 @@ export class CallJob extends DurableObject<Env> {
           .map((c: any) => c.transcript ?? "")
           .join(" ")
           .trim();
-        if (text) this.emit("said", { who: "them", text });
+        if (!text) break;
+        this.emit("said", { who: "them", text });
+        this.unansweredPrompt = normalize(`${this.unansweredPrompt} ${text}`);
         break;
       }
       case "input_audio_buffer.speech_started":
-        this.userSpeaking = true;
+        this.setSpeaking(true);
+        this.clearQuietTimer();
         if (this.openerTimer) clearTimeout(this.openerTimer);
         break;
       case "input_audio_buffer.speech_stopped":
-        this.userSpeaking = false;
+        this.setSpeaking(false);
         setTimeout(() => this.flush(), 400);
         break;
       case "response.function_call_arguments.done":
@@ -331,6 +596,7 @@ export class CallJob extends DurableObject<Env> {
         break;
       case "response.done":
         this.responseActive = false;
+        this.setPartial("");
         if (this.hangupPending) this.scheduleHangup();
         else this.flush();
         break;
@@ -347,14 +613,12 @@ export class CallJob extends DurableObject<Env> {
 
   private onTool(name: string, callId: string, argsJson: string) {
     const job = this.job!;
-    let args: Record<string, string> = {};
-    try {
-      args = JSON.parse(argsJson || "{}");
-    } catch {}
+    const { parsed, args } = parseArgs(argsJson);
     switch (name) {
       case "send_dtmf":
         // xAI sends the tones itself and expects no reply.
-        this.emit("dtmf", args);
+        this.emit("dtmf", isObject(parsed) ? parsed : { value: typeof parsed === "string" || Array.isArray(parsed) ? parsed : argsJson });
+        this.countPress();
         return;
       case "request_input": {
         const id = `q${this.questions().length + 1}`;
@@ -371,13 +635,20 @@ export class CallJob extends DurableObject<Env> {
         else this.output(callId, { answers: [], note: `${job.principal} is still checking. Don't comment on it; carry on only if they talk to you.` }, false);
         return;
       }
-      case "end_call":
-        job.endCall = { outcome: args.outcome ?? "done", notes: args.notes };
-        this.ctx.waitUntil(this.save());
-        this.emit("end_call", job.endCall);
+      case "stay_quiet": {
+        const waitingFor = Object.hasOwn(QUIET_CHECKS, args.waiting_for) ? (args.waiting_for as keyof typeof QUIET_CHECKS) : "a_person";
+        this.emit("quiet", { waiting_for: waitingFor });
         this.output(callId, { ok: true }, false);
-        this.hangupPending = true;
-        if (!this.responseActive) this.scheduleHangup();
+        this.startQuietTimer(QUIET_CHECKS[waitingFor]);
+        return;
+      }
+      case "end_call":
+        this.output(callId, { ok: true }, false);
+        this.finish({
+          outcome: args.outcome ?? "done",
+          notes: args.notes,
+          ...(args.outcome === "voicemail" && typeof args.message_left === "boolean" ? { message_left: args.message_left } : {}),
+        });
         return;
       default:
         this.output(callId, { error: `unknown tool ${name}` }, true);
@@ -385,23 +656,46 @@ export class CallJob extends DurableObject<Env> {
   }
 
   private output(callId: string, result: unknown, respond: boolean) {
-    send(this.agent, { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(result) } });
+    send(this.agent, toolOutput(callId, result));
     if (respond) this.respond();
   }
 
   private respond() {
     if (!this.agent) return;
+    this.clearQuietTimer();
     send(this.agent, { type: "response.create" });
     this.responseActive = true;
   }
 
-  // Deliver answers as a check_messages tool result. A plain system message gets ignored by the model.
   private flush() {
-    if (!this.agent || this.responseActive || this.userSpeaking || this.hangupPending || !this.queue.length) return;
-    const answers = this.queue.splice(0);
+    if (this.queue.length && this.canPrompt) this.prompt({ answers: this.queue.splice(0) });
+  }
+
+  // The agent chose silence, so nothing else would make it speak if the other side is silent too.
+  private startQuietTimer({ afterMs, note }: { afterMs: number; note: string }) {
+    this.clearQuietTimer();
+    this.quietTimer = setTimeout(
+      () => {
+        if (this.canPrompt) this.prompt({ answers: [], note });
+      },
+      Math.max(this.audioEndsAt - Date.now(), 0) + afterMs,
+    );
+  }
+
+  private clearQuietTimer() {
+    if (this.quietTimer) clearTimeout(this.quietTimer);
+    this.quietTimer = null;
+  }
+
+  private get canPrompt() {
+    return !!this.agent && !this.responseActive && !this.userSpeaking && !this.hangupPending && !this.ending;
+  }
+
+  // Prompt the agent with a check_messages tool result. A plain system message gets ignored by the model.
+  private prompt(result: { answers: Answer[]; note?: string }) {
     const callId = `call-msg-${Date.now()}`;
     send(this.agent, { type: "conversation.item.create", item: { type: "function_call", call_id: callId, name: "check_messages", arguments: "{}" } });
-    send(this.agent, { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify({ answers }) } });
+    send(this.agent, toolOutput(callId, result));
     this.respond();
   }
 
@@ -414,25 +708,84 @@ export class CallJob extends DurableObject<Env> {
     this.flush();
   }
 
+  private countPress() {
+    const prompt = this.unansweredPrompt;
+    if (!prompt) return;
+    this.unansweredPrompt = "";
+    const presses = (this.pressesByPrompt.get(prompt) ?? 0) + 1;
+    this.pressesByPrompt.set(prompt, presses);
+    if (presses >= MAX_PRESSES_PER_PROMPT) this.finish({ outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
+  }
+
+  private finish(endCall: NonNullable<Job["endCall"]>) {
+    if (this.hangupPending) return;
+    this.hangupPending = true;
+    this.job!.endCall = endCall;
+    this.ctx.waitUntil(this.save());
+    this.emit("end_call", endCall);
+    if (!this.responseActive) this.scheduleHangup();
+  }
+
   private scheduleHangup() {
-    const wait = Math.max(this.audioEndsAt - Date.now(), 0) + 1200;
-    setTimeout(() => this.ctx.waitUntil(this.endCall()), wait);
+    if (this.hangupTimer) return;
+    // Digits take far longer to say than the estimate, so a callback number could be cut off.
+    const wait = Math.max(this.audioEndsAt - Date.now(), 0) + (this.audioPlaying ? PLAYBACK_GRACE_MS : 1200);
+    this.hangupTimer = setTimeout(() => this.ctx.waitUntil(this.endCall()), wait);
   }
 
   private async endCall() {
     const job = this.job;
-    if (!job) return;
-    if (job.xaiCallId) {
-      const res = await fetch(`https://api.x.ai/v1/realtime/calls/${job.xaiCallId}/hangup`, {
+    if (!job || this.over) return;
+    this.ending = true;
+    if (job.xaiCallId && (await this.hangUpVoice(job.xaiCallId))) {
+      // This normally ends the phone leg too. The alarm checks that it did.
+      if (!this.over) await this.ctx.storage.setAlarm(Date.now() + HANGUP_CHECK_MS);
+      return;
+    }
+    await this.endPhoneLeg();
+  }
+
+  private async hangUpVoice(callId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`https://api.x.ai/v1/realtime/calls/${callId}/hangup`, {
         method: "POST",
         headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}` },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      if (res.ok) return;
+      if (res.ok) return true;
+      this.emit("error", { message: `xAI hangup failed: ${res.status}` });
+    } catch (err) {
+      this.emit("error", { message: `xAI hangup failed: ${String(err)}` });
     }
-    if (job.twilioCallSid) {
-      const status = job.status === "connected" ? "completed" : "canceled";
-      await this.twilio(`Calls/${job.twilioCallSid}.json`, new URLSearchParams({ Status: status }));
+    return false;
+  }
+
+  private async endPhoneLeg(): Promise<void> {
+    const job = this.job;
+    if (!job?.twilioCallSid || job.phoneEnded || this.over) return;
+    const status = job.answeredAt || job.xaiCallId ? "completed" : "canceled";
+    const ended = await this.hangUpPhone(job.twilioCallSid, status);
+    if (this.over) return;
+    // They picked up while we were canceling.
+    if (ended && status === "canceled" && (job.answeredAt || job.xaiCallId)) return this.endPhoneLeg();
+    job.phoneEnded ||= ended;
+    await this.save();
+    // Retry a failed hangup, or finish the call if Twilio's final callback doesn't come.
+    await this.ctx.storage.setAlarm(Date.now() + HANGUP_CHECK_MS);
+  }
+
+  private async hangUpPhone(sid: string, status: "completed" | "canceled"): Promise<boolean> {
+    try {
+      const res = await this.twilio(`Calls/${sid}.json`, new URLSearchParams({ Status: status }));
+      if (res.ok) return true;
+      const body = await res.json<{ code?: number }>().catch(() => null);
+      // 21220: the call isn't in progress any more.
+      if (status === "completed" && body?.code === 21220) return true;
+      this.emit("error", { message: `Twilio hangup failed: ${res.status}` });
+    } catch (err) {
+      this.emit("error", { message: `Twilio hangup failed: ${String(err)}` });
     }
+    return false;
   }
 
   private twilio(path: string, body: URLSearchParams) {
@@ -441,39 +794,61 @@ export class CallJob extends DurableObject<Env> {
       method: "POST",
       headers: { Authorization: `Basic ${btoa(`${sid}:${token}`)}`, "Content-Type": "application/x-www-form-urlencoded" },
       body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   }
 
   // ---- Wrap-up ----
 
+  // Safe to call again at any point: a concurrent call joins the first, and a later one resumes it.
   private finalize(reason: string): Promise<void> {
     if (!this.job || this.job.status === "done") return Promise.resolve();
-    this.finalizing ??= (async () => {
-      const job = this.job!;
-      job.endedAt = Date.now();
-      this.setStatus("ended", { reason });
-      if (this.openerTimer) clearTimeout(this.openerTimer);
-      for (const ws of [this.agent, this.sim]) {
-        try {
-          ws?.close(1000, "call ended");
-        } catch {}
-      }
-      this.agent = this.sim = null;
-      this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE status = 'pending'`);
-      job.report = await this.summarize(reason);
-      await this.save();
-      this.setStatus("done");
-      this.emit("done", { report: job.report });
-      await this.ctx.storage.deleteAlarm();
-    })();
+    if (!this.finalizing) {
+      this.finalizing = this.wrapUp(this.job, reason).finally(() => (this.finalizing = null));
+      this.ctx.waitUntil(this.finalizing);
+    }
     return this.finalizing;
+  }
+
+  private async wrapUp(job: Job, reason: string) {
+    job.endedAt ??= Date.now();
+    job.endReason ??= reason;
+    this.setPartial("");
+    this.setSpeaking(false);
+    this.setStatus("ended", { reason: job.endReason });
+    this.live.callEnded(!!job.listen);
+    for (const timer of [this.openerTimer, this.hangupTimer, this.quietTimer, this.simTimer]) if (timer) clearTimeout(timer);
+    for (const ws of [this.agent, this.sim]) {
+      try {
+        ws?.close(1000, "call ended");
+      } catch {}
+    }
+    this.agent = this.sim = null;
+    this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE status = 'pending'`);
+    // If the object restarts during the summary, the alarm runs this again.
+    await this.ctx.storage.setAlarm(Date.now() + FINALIZE_RETRY_MS);
+    await this.save();
+    await this.ctx.storage.delete(STREAM_SECRET);
+
+    job.report ??= await this.summarize(job.endReason);
+    job.status = "done";
+    await this.save();
+    this.emit("status", { status: "done" });
+    this.emit("done", { report: job.report });
+    this.live.callDone();
+    await this.registry().update(job.id, { status: "done" });
+    await this.ctx.storage.deleteAlarm();
   }
 
   private async summarize(reason: string): Promise<Report> {
     const job = this.job!;
-    const lines = this.events(0)
-      .filter((e) => e.type === "said")
-      .map((e) => `${e.data.who === "agent" ? job.agentName : "Them"}: ${e.data.text}`);
+    const said = this.events(0).filter((e) => e.type === "said");
+    const lines = said.map((e) => `${e.data.who === "agent" ? job.agentName : "Them"}: ${e.data.text}`);
+    const messageLeft = (outcome: string, left: unknown = job.endCall?.message_left) => {
+      if (outcome !== "voicemail") return {};
+      if (!said.some((e) => e.data.who === "agent")) return { message_left: false };
+      return typeof left === "boolean" ? { message_left: left } : {};
+    };
     const empty = (outcome: string, summary: string): Report => ({ outcome, summary, details: {}, commitments: [], follow_ups: [] });
     if (!lines.length) {
       if (reason === "busy") return empty("no_answer", "The line was busy.");
@@ -493,18 +868,23 @@ export class CallJob extends DurableObject<Env> {
           messages: [{ role: "user", content: summaryPrompt(job, lines.join("\n"), questions) }],
           response_format: { type: "json_object" },
         }),
+        signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json<any>();
       const parsed = JSON.parse(body.choices[0].message.content);
+      const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
       return {
-        outcome: parsed.outcome ?? job.endCall?.outcome ?? "partial",
+        outcome,
         summary: parsed.summary ?? "",
         details: parsed.details ?? {},
         commitments: parsed.commitments ?? [],
         follow_ups: parsed.follow_ups ?? [],
+        ...messageLeft(outcome, parsed.message_left),
       };
     } catch (err) {
-      return empty(job.endCall?.outcome ?? "partial", `Summary failed (${String(err).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`);
+      const outcome = job.endCall?.outcome ?? "partial";
+      return { ...empty(outcome, `Summary failed (${String(err).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`), ...messageLeft(outcome) };
     }
   }
 }

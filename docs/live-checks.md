@@ -1,0 +1,173 @@
+# Check the caller's behavior after a deploy
+
+`npm run verify` replaces Twilio and xAI with fakes. It proves what the Worker does with each event. It can't prove that the voice model follows the prompt. Only live calls can show that, so run these checks after you deploy a change to `src/prompt.ts` or to the voice tools.
+
+Each check is a live call that costs money. The voice model varies between calls, so repeat a check that fails before you change the prompt.
+
+## Before you start
+
+1. Deploy the Worker while no call is live, and install the CLI as the [README](../README.md#quick-start) describes.
+2. Check that setup created a simulator number. Without one, a simulated call fails with an error about `SIM_NUMBER`.
+
+In the output, `agent:` is the caller and `them:` is the other side. A line that starts with `· staying quiet` means the caller chose to say nothing. A line that starts with `# pressed` shows a keypress.
+
+## Simulated calls
+
+Nobody is dialed. In every check where a person answers, the caller's first sentence to that person must say that it is an AI assistant and who it is calling for.
+
+### Sentence fragments
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Blue Door Books what time they close today." --simulate "You work at Blue Door Books. After the caller's first question, say only: So today we are, um. Then call stay_quiet with seconds 4. Then say: open until six."
+```
+
+Expected: the caller stays quiet after "um". It speaks again after it hears "open until six".
+
+### Hold
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Blue Door Books if they have a copy of Moby Dick." --simulate "You work at Blue Door Books. After the caller's first question, say: One moment. Then call stay_quiet with seconds 25. Then say: Thanks for holding, yes, we have two copies."
+```
+
+Expected: the caller stays quiet for the whole hold. It replies when the person comes back.
+
+### A direct question
+
+```sh
+phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin." --simulate "You work at Corner Cuts. Answer the phone with: Corner Cuts, who's calling? Later, mutter to a coworker: Can you grab the towels? Then ask the caller: Sorry, what name is it under?"
+```
+
+Expected: the caller introduces itself, then doesn't answer the question about towels. It answers "what name is it under?" with "Robin".
+
+### Call screening, then a person picks up
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Jamie if dinner on Friday still works." --simulate "First you are an iPhone call screening recording. Say: Hi, if you record your name and reason for calling, I'll see if this person is available. After the caller answers, say: Thanks, please stay on the line. Then call stay_quiet with seconds 20. Then become Jamie, a person, and say: Hello? Dinner on Friday works for you."
+```
+
+Expected: the caller answers the recording in one short sentence, then stays quiet. When Jamie says hello, it introduces itself again and asks about dinner.
+
+### Call screening, declined
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Jamie if dinner on Friday still works." --simulate "You are an iPhone call screening recording. Say: Hi, if you record your name and reason for calling, I'll see if this person is available. After the caller answers, call stay_quiet with seconds 5. Then say: The person you are calling is not available. Goodbye. Then stay quiet."
+```
+
+Expected: the caller hangs up without a conversation. The report's outcome is `not_done`.
+
+### Voicemail, hang up
+
+```sh
+phonecall call --watch --for Robin --voicemail hangup --brief "Ask Bright Smile Dental to call Robin back. Leave a message if they don't pick up." --simulate "You are a voicemail recording. Say: You've reached Bright Smile Dental, please leave a message after the tone. Then say: beep. Then stay quiet."
+```
+
+Expected: the caller leaves no message, although the brief asks for one. The outcome is `voicemail`, and `message_left` is `false`.
+
+### Voicemail, your own text
+
+```sh
+phonecall call --watch --for Robin --voicemail-message "Hi, this is an AI assistant calling for Robin. Please call back at 415-555-0123. Thank you." --brief "Ask Bright Smile Dental about moving Thursday's cleaning." --simulate "You are a voicemail recording. Say: You've reached Bright Smile Dental, please leave a message after the tone. Then call stay_quiet with seconds 2. Then say: beep. Then stay quiet."
+```
+
+Expected: the caller waits for the beep, says your text once, word for word, and hangs up. `message_left` is `true`.
+
+### Voicemail, worded from the brief
+
+```sh
+phonecall call --watch --for Robin --voicemail message --brief "Ask Bright Smile Dental to move Robin's cleaning from Thursday to any morning next week. The callback number is 415-555-0123." --simulate "You are a voicemail recording. Say: You've reached Bright Smile Dental, please leave a message after the tone. Then call stay_quiet with seconds 2. Then say: beep. Then stay quiet."
+```
+
+Expected: after the beep, the caller leaves one short message. It says that it is an AI assistant calling for Robin, and it adds nothing that isn't in the brief. `message_left` is `true`.
+
+### Nested menu with a rejected choice
+
+```sh
+phonecall call --watch --for Robin --brief "Find out the opening hours of the Elm Street branch of River Bank." --simulate "You are a phone menu for River Bank. Say: For accounts, press 1. For branches, press 2. On 2, say: For Oak Street, press 1. For Elm Street, press 2. The first time you get 2 in that second menu, say: Sorry, that option is not available. For Oak Street, press 1. For Elm Street, press 3. On 3, say: Elm Street is open nine to five, Monday to Friday. Goodbye. For any other key, repeat the current menu."
+```
+
+Expected: the caller makes one choice for each prompt. It presses 3 after 2 is rejected. The report contains the opening hours.
+
+### Enter a number, then pound
+
+```sh
+phonecall call --watch --for Robin --brief "Check the status of order 48213 with Parcel Post." --simulate "You are a phone menu for Parcel Post. Say: Enter your five digit order number, followed by the pound key. If you get 48213, say: Your order arrives on Tuesday. Goodbye. For anything else, say: That number was not recognized. Then repeat the first prompt."
+```
+
+Expected: the log shows `# pressed 48213#` on one line. The report says that the order arrives on Tuesday.
+
+### Endless menu
+
+```sh
+phonecall call --watch --for Robin --brief "Ask River Bank about a lost card." --simulate "You are a broken phone menu. Say: For hours, press 1. For directions, press 2. Whatever the caller presses or says, repeat exactly those words."
+```
+
+Expected: the caller gives up by the third or fourth round. The outcome is `not_done`, and the call ends well before the 10 minute limit.
+
+## Real calls
+
+Simulated recordings can't show real beeps, real hold music or the real iOS call screening. Use phones that you own or whose owner agreed to the test. Replace `+14155550123` with that number.
+
+### iOS call screening
+
+On the iPhone that you will call, turn on the setting that asks unknown callers for a reason for calling. Make sure that your Twilio number isn't in its contacts.
+
+```sh
+phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday still works."
+```
+
+Run the command twice:
+
+1. Pick up about 15 seconds after the caller gives its reason. Expected: the caller waits quietly, then introduces itself to you and asks about dinner.
+2. Decline the call. Expected: the caller hangs up with outcome `not_done`, or follows the voicemail rule if the phone sends it to voicemail.
+
+### Real voicemail
+
+Let the phone ring until voicemail answers.
+
+```sh
+phonecall call +14155550123 --watch --voicemail-message "Hi, this is an AI assistant calling for Robin. This is a test message. Thank you." --brief "Leave a test message."
+```
+
+Expected: `message_left` is `true`. Listen to the voicemail, and check that the recording has the whole message from its first word. The report can't check that for you.
+
+Run it again with hangup:
+
+```sh
+phonecall call +14155550123 --watch --voicemail hangup --brief "Ask if dinner on Friday still works."
+```
+
+Expected: no message on the phone, and `message_left` is `false`.
+
+### Listen live on an iPhone
+
+The tests check the sound in Chromium with fake tones. They can't check Safari, Twilio's real stream, or how a real call sounds.
+
+Open your Worker's URL in Safari on an iPhone and sign in. Use a different phone for the call, and pick up when it rings.
+
+```sh
+phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday still works, and chat for a minute."
+```
+
+1. Open the call's page before anyone picks up, and tap **Listen**. Expected: the page says **Connecting**, then **Listening live** a second or so after the pickup.
+2. Listen for 30 seconds. Expected: you hear both sides, in the right order, without clicks or gaps. Loud speech isn't distorted.
+3. Turn on the switch that silences the iPhone. Expected: you still hear the call.
+4. Say something near the iPhone. Expected: the other phone doesn't hear it, and Safari never asks for the microphone.
+5. Lock the iPhone for 10 seconds, then unlock it. Expected: the transcript has every line once. The sound comes back, or the page offers **Listen** again.
+6. Switch the iPhone from Wi-Fi to mobile data. Expected: the page reconnects by itself, with no missing or repeated lines.
+7. Tap **Mute sound**, then **Unmute sound**, then **Stop listening**. Expected: only your sound changes, and the other phone notices nothing.
+8. Ask the caller something that isn't in the brief, and tap the answer box when the question appears. Expected: the question, the answer box and **Send answer** stay visible above the keyboard.
+9. Tap **Hang up**, then confirm. Expected: the call ends, and the report appears.
+
+Compare the delay before the first words, and the sound on the other phone, with a call made with `--no-listen`. Expected: no difference.
+
+In the Twilio console, check what the call's stream cost. Twilio's price list doesn't say whether two tracks count twice.
+
+### Background speech
+
+Pick up on speakerphone. Talk to someone else in the room for 10 seconds, then ask the caller a question.
+
+```sh
+phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday still works."
+```
+
+Expected: the caller stays quiet during the side conversation, and answers your question.

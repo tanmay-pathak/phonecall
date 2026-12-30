@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
+  // The web app's static files. The Worker answers every request, so it can add the security headers.
+  "assets": { "directory": "./web", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
   "durable_objects": {
     "bindings": [
       { "name": "CALL_JOB", "class_name": "CallJob" },

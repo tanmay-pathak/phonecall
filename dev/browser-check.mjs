@@ -1,0 +1,406 @@
+#!/usr/bin/env node
+// Uses the real pages in Chromium against the local Worker, with Twilio and xAI faked: npm run check:browser
+// It needs a browser once: npx playwright-core install chromium
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { TOKEN, until } from "../tests/fakes.mjs";
+import { ask, converse, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
+import { AGENT_HZ, THEM_HZ } from "./tones.mjs";
+
+const w = await startPreview();
+const browser = await chromium.launch({ args: ["--autoplay-policy=user-gesture-required"] });
+const problems = [];
+const step = (text) => console.log(`ok  ${text}`);
+
+try {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  // Measures the sound right before the speakers, and notes any attempt to use a microphone.
+  await context.addInitScript(() => {
+    globalThis.micRequests = 0;
+    if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { globalThis.micRequests++; throw new Error("no microphone"); };
+    globalThis.sockets = [];
+    globalThis.WebSocket = class extends WebSocket {
+      constructor(url) {
+        super(url);
+        globalThis.sockets.push(this);
+      }
+    };
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (to, ...rest) {
+      if (to === this.context.destination) {
+        globalThis.heard = new AnalyserNode(this.context, { fftSize: 8192, smoothingTimeConstant: 0 });
+        connect.call(this, globalThis.heard);
+      }
+      return connect.call(this, to, ...rest);
+    };
+  });
+  const page = await context.newPage();
+  const sentByAudioPage = new Set();
+  const requests = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("console", (m) => m.type() === "error" && !/status of 401/.test(m.text()) && problems.push(m.text()));
+  page.on("dialog", (d) => problems.push(`dialog: ${d.message()}`));
+  page.on("request", (r) => requests.push(r.url()));
+  page.on("websocket", (s) => {
+    requests.push(s.url());
+    if (s.url().endsWith("/audio")) s.on("framesent", (f) => sentByAudioPage.add(f.payload));
+  });
+
+  const c = await startCall(w);
+  await page.goto(`${w.url}calls/${c.id}`);
+  await page.getByLabel("Token").fill("wrong");
+  await page.getByRole("button", { name: "Sign in" }).tap();
+  await page.getByText("That token isn't right.").waitFor();
+  assert.ok(!(await page.locator("body").innerText()).includes("555-0123"));
+  await page.getByLabel("Token").fill(TOKEN);
+  await page.getByRole("button", { name: "Sign in" }).tap();
+  await page.getByText("Dialing").first().waitFor();
+  const [cookie] = await context.cookies();
+  assert.deepEqual([cookie.name, cookie.httpOnly, cookie.secure, cookie.sameSite], ["__Host-phonecall", true, true, "Strict"]);
+  assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length + document.cookie.length), 0);
+  step("the link alone shows nothing, and signing in opens the call");
+
+  // Its own browser context, because the fake clock covers a whole one.
+  const list = await (await browser.newContext({ storageState: await context.storageState() })).newPage();
+  await list.clock.install();
+  await list.goto(w.url);
+  await list.getByText("Dialing").waitFor();
+  // One refresh that finds nothing new comes first.
+  const refreshed = list.waitForResponse((r) => r.url().endsWith("/app/calls"));
+  await list.clock.runFor(15_000);
+  await refreshed;
+  await c.twilio("ringing");
+  await until("the list to refresh again", async () => {
+    await list.clock.runFor(15_000);
+    return list.getByText("Ringing").isVisible();
+  });
+  step("the list keeps itself up to date");
+
+  await converse(c);
+  await page.getByText("Sam pressed 1").waitFor();
+  await page.getByText("Sam is staying quiet").waitFor();
+  speak(c);
+  await page.getByText("Could you waive the fee this once, since").waitFor();
+  const hostile = `<img src=x onerror=alert(1)><script>alert(2)</script>`;
+  await c.say(hostile);
+  await page.getByRole("log").getByText(hostile).waitFor();
+  assert.equal(await page.locator("#app img, #app script").count(), 0);
+  step("the transcript follows the call, and shows HTML as plain text");
+
+  const lines = () => page.getByRole("log").locator("li p").allInnerTexts();
+  const before = await lines();
+  await page.evaluate(() => globalThis.sockets.at(-1).close());
+  await c.say("Said while the page was disconnected.");
+  await page.getByText("Said while the page was disconnected.").waitFor();
+  assert.deepEqual(await lines(), [...before, "Said while the page was disconnected."]);
+  assert.equal(await page.evaluate(() => globalThis.sockets.length), 2);
+  step("a dropped connection comes back without missing or repeated lines");
+
+  const stopAudio = await listenIn(c);
+  const heard = () =>
+    page.evaluate(() => {
+      const { heard } = globalThis;
+      const wave = new Float32Array(heard.fftSize);
+      heard.getFloatTimeDomainData(wave);
+      const bins = new Float32Array(heard.frequencyBinCount);
+      heard.getFloatFrequencyData(bins);
+      const at = (hz) => bins[Math.round((hz * heard.fftSize) / heard.context.sampleRate)];
+      return { peak: Math.max(...wave.map(Math.abs)), 440: at(440), 1000: at(1000), 2500: at(2500) };
+    });
+  await page.getByRole("button", { name: "Listen", exact: true }).tap();
+  await page.getByText("Listening live").waitFor();
+  await until("sound", async () => (await heard()).peak > 0.3);
+  await page.waitForTimeout(500);
+  const sound = await heard();
+  for (const hz of [THEM_HZ, AGENT_HZ]) assert.ok(sound[hz] > sound[2500] + 30, `${hz} Hz stands out: ${JSON.stringify(sound)}`);
+  step(`both sides are heard (peak ${sound.peak.toFixed(2)}, ${THEM_HZ} Hz and ${AGENT_HZ} Hz)`);
+
+  await page.getByRole("button", { name: "Mute sound", exact: true }).tap();
+  await page.getByText("Only your sound is off.").waitFor();
+  await until("silence", async () => (await heard()).peak === 0);
+  await page.getByRole("button", { name: "Unmute sound" }).tap();
+  await until("sound again", async () => (await heard()).peak > 0.3);
+  await page.getByRole("button", { name: "Stop listening" }).tap();
+  await page.getByRole("button", { name: "Listen", exact: true }).tap();
+  await page.getByText("Listening live").waitFor();
+  assert.equal((await c.watch()).status, "connected");
+  assert.deepEqual([...sentByAudioPage], ["ack"]);
+  assert.equal(await page.evaluate(() => globalThis.micRequests), 0);
+  step("mute and stop change only the sound here, and the page never sends audio or asks for a microphone");
+
+  await ask(c);
+  await page.getByLabel("Your answer").fill("Ask if they can waive it.");
+  await page.getByRole("button", { name: "Send answer" }).tap();
+  await page.getByText("You answered").waitFor();
+  assert.ok((await c.events()).some((e) => e.type === "answer" && e.data.answer === "Ask if they can waive it."));
+  step("a question can be answered");
+
+  stopAudio();
+  await page.getByText("The live audio stopped, and can't be restarted for this call.").waitFor();
+  assert.equal((await c.watch()).status, "connected");
+  step("losing the audio is shown, and the call goes on");
+
+  await page.getByRole("button", { name: "Hang up" }).tap();
+  await page.getByRole("button", { name: "Keep going" }).tap();
+  assert.equal(c.xaiHangups, 0);
+  await page.getByRole("button", { name: "Hang up" }).tap();
+  await page.getByRole("dialog").getByRole("button", { name: "Hang up" }).tap();
+  await until("the hangup", () => c.xaiHangups === 1);
+  await c.twilio("completed");
+  await page.getByRole("heading", { name: "Done" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Hang up" }).count(), 0);
+  step("hanging up asks first, and then shows the report");
+
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
+  await page.getByRole("link", { name: "All calls" }).tap();
+  await page.getByRole("button", { name: "Sign out", exact: true }).tap();
+  await page.getByLabel("Token").waitFor();
+  await list.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await list.getByLabel("Token").waitFor();
+  const host = new URL(w.url).host;
+  assert.deepEqual(requests.filter((r) => new URL(r).host !== host || r.includes(TOKEN)), []);
+  assert.deepEqual(problems, []);
+  step("signing out works, with no page errors, outside requests or token in a URL");
+  await checkLayout();
+  await checkBrief();
+} finally {
+  await browser.close();
+  await w.stop();
+}
+
+// What must be right on a phone and on a computer.
+async function checkLayout() {
+  const w = await startPreview();
+  try {
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    // Stands in for a phone keyboard, which covers the page and changes only the visual viewport.
+    await phone.addInitScript(() => {
+      const view = Object.assign(new EventTarget(), { height: innerHeight, offsetTop: 0, scale: 1 });
+      Object.defineProperty(globalThis, "visualViewport", { value: view });
+      globalThis.keyboard = (px) => {
+        view.height = innerHeight - px;
+        view.dispatchEvent(new Event("resize"));
+      };
+    });
+    const computer = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const pages = [await phone.newPage(), await computer.newPage()];
+    const [page] = pages;
+    const each = (fn) => Promise.all(pages.map(fn));
+    const box = (locator) => locator.boundingBox();
+    const answerBox = page.getByLabel("Your answer");
+    const send = page.getByRole("button", { name: "Send answer" });
+
+    const c = await startCall(w, undefined, undefined, 15);
+    await each(async (p) => {
+      p.on("pageerror", (e) => problems.push(e.message));
+      await p.goto(`${w.url}calls/${c.id}`);
+      await p.getByLabel("Token").fill(TOKEN);
+      await p.getByRole("button", { name: "Sign in" }).click();
+    });
+    await converse(c);
+    speak(c);
+    const stopAudio = await listenIn(c);
+    await each(async (p) => {
+      const words = p.getByText("Could you waive the fee this once, since");
+      await words.waitFor();
+      assert.match(await words.locator("..").innerText(), /^Sam\n/);
+
+      await p.getByRole("button", { name: "Listen", exact: true }).click();
+      await p.getByText("Listening live").waitFor();
+      const hangup = p.getByRole("button", { name: "Hang up" });
+      assert.equal(await p.getByRole("region", { name: "Live audio" }).getByRole("button", { name: "Hang up" }).count(), 0);
+      const h = await box(hangup);
+      for (const name of ["Mute sound", "Stop listening"]) {
+        const b = await box(p.getByRole("button", { name, exact: true }));
+        const gap = Math.max(b.y - h.y - h.height, h.y - b.y - b.height, b.x - h.x - h.width, h.x - b.x - b.width);
+        assert.ok(gap > 100, `${name} is ${gap}px from Hang up`);
+      }
+    });
+    step(`words being spoken have a name, and Hang up is away from the sound buttons`);
+
+    await ask(c, QUESTION, 0);
+    await each(async (p) => {
+      await p.getByRole("heading", { name: QUESTION }).waitFor();
+      await p.getByText(/seconds left\. Then Sam says they'll have to get back to them on that part, and carries on\./).waitFor();
+      assert.equal(await p.getByRole("log").getByText(QUESTION).count(), 0);
+      assert.equal(await p.getByRole("alert").filter({ hasText: QUESTION }).count(), 1);
+    });
+    const [a, s, form] = [await box(answerBox), await box(send), await box(page.locator(".question form"))];
+    assert.ok(Math.abs(a.width - form.width) < 1 && form.width > 300, `the answer box is ${a.width}px of ${form.width}px`);
+    assert.ok(s.y >= a.y + a.height, "Send answer is below the answer box");
+    const panel = await pages[1].evaluate(() => {
+      const [q, column] = [".question", ".dock"].map((x) => document.querySelector(x).getBoundingClientRect());
+      return [q.left - column.left, column.right - q.right];
+    });
+    assert.ok(Math.abs(panel[0] - panel[1]) <= 2 && panel[0] > 8, `the question panel is inset evenly: ${panel}`);
+
+    // Whatever is drawn at the middle of these is what a click there would reach.
+    for (const height of [900, 720]) {
+      await pages[1].setViewportSize({ width: 1440, height });
+      for (const el of [pages[1].getByRole("heading", { name: QUESTION }), pages[1].getByRole("button", { name: "Send answer" }), pages[1].getByRole("button", { name: "Hang up" })])
+        await until(`nothing to cover the question at ${height}px`, () => el.evaluate((x) => {
+          const r = x.getBoundingClientRect();
+          return [r.top + 2, r.bottom - 2].every((y) => x.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+        }));
+    }
+
+    await answerBox.tap();
+    await page.evaluate(() => globalThis.keyboard(380));
+    await page.waitForTimeout(500);
+    for (const el of [answerBox, send]) {
+      const b = await box(el);
+      assert.ok(b.y >= 0 && b.y + b.height <= 844 - 380, `the keyboard covers it: ${JSON.stringify(b)}`);
+    }
+    await answerBox.fill("Ask if they can waive it.");
+    await send.tap();
+    await page.evaluate(() => globalThis.keyboard(0));
+    await each(async (p) => {
+      const row = p.getByRole("log").getByRole("listitem").filter({ hasText: QUESTION });
+      await row.getByText("Ask if they can waive it.").waitFor();
+      assert.equal(await row.count(), 1);
+      assert.equal(await p.getByRole("heading", { name: QUESTION }).count(), 0);
+    });
+    step(`a waiting question shows once, can be answered above a phone keyboard, and joins the transcript with its answer`);
+
+    await ask(c, "Is Dr. Osei okay?", 0);
+    await each((p) => p.getByRole("log").getByText("The time ran out.").waitFor({ timeout: 25_000 }));
+    await page.getByText("Time's up. Sam says they'll have to get back to them on that part, and carries on. You can still answer.").waitFor();
+    await answerBox.fill("Yes, anyone is fine.");
+    await send.tap();
+    await each((p) => p.getByRole("log").getByText("You answered late").waitFor());
+    await ask(c, "Can Robin arrive early?", 0);
+    await page.getByRole("heading", { name: "Can Robin arrive early?" }).waitFor();
+    await c.twilio("completed");
+    await each((p) => p.getByRole("log").getByRole("listitem").filter({ hasText: "Can Robin arrive early?" }).getByText("The call ended first.").waitFor());
+    stopAudio();
+    assert.deepEqual(problems, []);
+    step(`a question that runs out of time, or that the call outlives, is in the transcript as not answered`);
+  } finally {
+    await w.stop();
+  }
+}
+
+// The brief shows whole lines only, all of it can be read, and a question takes its place without changing the owner's choice.
+async function checkBrief() {
+  const w = await startPreview();
+  const LONG = Array.from({ length: 60 }, (_, i) => `Fact ${i + 1}: Robin is free on weekday mornings, and would like Dr. Osei if there is a choice.`).join("\n");
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.on("pageerror", (e) => problems.push(e.message));
+    await page.goto(w.url);
+    await page.getByLabel("Token").fill(TOKEN);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("heading", { name: "Calls" }).waitFor();
+    const details = page.locator("details.brief");
+    const more = page.getByRole("button", { name: "Read the whole brief" });
+    const short = page.getByRole("button", { name: "Read the brief" });
+    const dialog = page.getByRole("dialog", { name: "The brief" });
+    const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const checkText = async (long, at) => {
+      await settle();
+      const t = await page.locator(".brief-text").evaluate((el) => {
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        const { bottom, height } = el.getBoundingClientRect();
+        const head = el.closest(".call-head");
+        return { lines: height / line, hidden: el.scrollHeight - el.clientHeight, bottom, dock: document.querySelector(".dock").getBoundingClientRect().top, headScrolls: head.scrollHeight - head.clientHeight };
+      });
+      const about = `${at}: ${JSON.stringify(t)}`;
+      assert.ok(Math.abs(t.lines - Math.round(t.lines)) < 0.05 && t.lines > 1.9, `whole lines at ${about}`);
+      assert.ok(t.bottom <= t.dock && t.headScrolls <= 1, `the brief is clear of the dock at ${about}`);
+      assert.equal(await more.isVisible(), t.hidden > 1, `a button when text is hidden at ${about}`);
+      if (long) assert.ok(t.hidden > 1, `the long brief is cut at ${about}`);
+    };
+    const checkDialog = async (button, brief) => {
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      assert.equal(await dialog.locator(".brief-all").textContent(), brief);
+      const text = dialog.getByRole("region");
+      const left = () => text.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+      const hint = dialog.getByText("Scroll down for the rest.");
+      if ((await left()) > 2) {
+        assert.ok(await hint.isVisible());
+        await page.keyboard.press("End");
+        await until("the end of the brief, by keyboard", async () => (await left()) < 2);
+        await page.keyboard.press("Home");
+        await until("the start of the brief", async () => text.evaluate((el) => el.scrollTop === 0));
+        await text.hover();
+        await page.mouse.wheel(0, 100_000);
+        await until("the end of the brief, by mouse", async () => (await left()) < 2);
+      }
+      await until("no scroll hint at the end", async () => !(await hint.isVisible()));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    };
+
+    for (const [name, brief] of [["short", undefined], ["long", LONG]]) {
+      const c = await startCall(w, undefined, brief);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${w.url}calls/${c.id}`);
+      await converse(c);
+      await page.getByText("Okay, I've got Tuesday").waitFor();
+      const whole = await page.locator(".brief-text").textContent();
+      for (const height of [900, 720, 600]) {
+        await page.setViewportSize({ width: 1440, height });
+        await checkText(brief === LONG, `${name}, ${height}px`);
+      }
+      if (brief === LONG) await checkDialog(more, whole);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await checkText(brief === LONG, `${name}, phone`);
+
+      let asked = 0;
+      for (const open of [true, false]) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        if ((await details.evaluate((el) => el.open)) !== open) await details.locator("summary").click();
+        const reading = open && brief === LONG;
+        if (reading) await more.click();
+        await ask(c, `Question ${++asked}: is Dr. Osei okay?`, 0);
+        await short.waitFor();
+        if (reading) {
+          assert.equal(await dialog.isVisible(), false, "a question isn't covered by the brief");
+          assert.ok(await short.evaluate((el) => el === document.activeElement), "keyboard focus stays on the brief");
+        }
+        assert.equal(await details.isVisible(), false);
+        for (const height of [900, 720]) {
+          await page.setViewportSize({ width: 1440, height });
+          await settle();
+          const head = await page.locator(".call-head").evaluate((el) => el.scrollHeight - el.clientHeight);
+          assert.ok(head <= 1, `everything above the question fits at ${height}px`);
+          await checkDialog(short, whole);
+        }
+        await page.getByLabel("Your answer").fill("Yes.");
+        await page.getByRole("button", { name: "Send answer" }).click();
+        await details.waitFor();
+        assert.equal(await details.evaluate((el) => el.open), open, "the owner's choice is kept");
+        assert.equal(await short.isVisible(), false);
+      }
+    }
+    const c = await startCall(w, undefined, LONG);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${w.url}calls/${c.id}`);
+    await converse(c);
+    await page.getByText("Okay, I've got Tuesday").waitFor();
+    if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
+    await settle();
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await settle();
+    await ask(c, QUESTION, 0);
+    await short.waitFor();
+    await page.waitForTimeout(300);
+    const fromEnd = () => page.evaluate(() => document.documentElement.scrollHeight - scrollY - innerHeight);
+    assert.ok((await fromEnd()) < 80, `the transcript still follows the call, ${await fromEnd()}px from the end`);
+    await page.evaluate(() => scrollTo(0, 0));
+    await settle();
+    await c.say("Are you still there?");
+    const jump = page.getByRole("button", { name: "Jump to latest" });
+    await jump.waitFor();
+    await jump.click({ timeout: 2000 });
+    await until("the newest line", async () => (await fromEnd()) < 80);
+    assert.deepEqual(problems, []);
+    step("the brief never shows part of a line, can be read in full by mouse and keyboard, and comes back as it was after a question");
+  } finally {
+    await w.stop();
+  }
+}

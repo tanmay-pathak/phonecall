@@ -3,7 +3,7 @@ import { job, registry, startJob, waitForTurn } from "./jobs";
 import type { Env } from "./types";
 
 // Minimal stateless MCP server (Streamable HTTP, JSON responses only).
-const INSTRUCTIONS = `Make phone calls with a voice agent that sounds like a person.
+const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally and says it is an AI assistant.
 1. phonecall_start with the number and a brief: the goal, facts it may share, limits, and what counts as done.
 2. phonecall_watch until it returns. "input_request": the agent is on the line waiting for your answer, so reply within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
 Use simulate (a persona) for a test call where a second AI plays the other side and nobody is dialed.`;
@@ -22,7 +22,14 @@ const TOOLS = [
         voice: { type: "string", enum: ["eve", "ara", "rex", "sal", "leo"] },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
-        simulate: { type: "string", description: "Test only: persona for a second AI that plays the person being called. Nobody is dialed." },
+        voicemail: {
+          type: "string",
+          enum: ["hangup", "message"],
+          description: "On voicemail, hang up or leave a message worded from the brief. By default the caller hangs up unless the brief asks for a message.",
+        },
+        voicemail_message: { type: "string", description: "Leave exactly this message on voicemail, up to 1000 characters. Implies voicemail: message." },
+        listen: { type: "boolean", description: "Whether the owner can listen to the call live in the web app. Set false to keep its audio out of the Worker (default: the server's LISTEN setting, normally on)." },
+        simulate: { type: "string", description: "Test only: persona for a second AI that plays the other side: a person, or a recording such as a phone menu, call screening or voicemail. Nobody is dialed." },
       },
       required: ["brief"],
     },

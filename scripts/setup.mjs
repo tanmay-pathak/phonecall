@@ -31,7 +31,7 @@ const xaiKey = await value("XAI_API_KEY", "xAI API key");
 const twilioSid = await value("TWILIO_ACCOUNT_SID", "Twilio Account SID (starts with AC)", (v) => v.startsWith("AC"));
 const twilioToken = await value("TWILIO_AUTH_TOKEN", "Twilio Auth Token");
 const number = await value("TWILIO_PHONE_NUMBER", "Twilio number to call from, like +14155550100", (v) => /^\+[1-9]\d{7,14}$/.test(v));
-const principal = await value("PRINCIPAL_NAME", 'Your name, as the caller says it ("I\'m calling for ...")');
+const principal = await value("PRINCIPAL_NAME", 'Your name, as the caller says it ("an AI assistant calling for ...")');
 rl.close();
 
 console.error("\nChecking Twilio...");
