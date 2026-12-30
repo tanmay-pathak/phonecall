@@ -183,6 +183,7 @@ class FakeCall {
     this.phoneHangups = [];
     this.xaiHangups = 0;
     this.summaries = 0;
+    this.summaryRequests = [];
     this.sent = [];
     this.simCallId = `xai-sim-${n}`;
     this.simSent = [];
@@ -349,9 +350,11 @@ async function network(req, calls, unexpected) {
     return answer(c, "xaiHangup", status(200));
   }
   if (url.hostname === "api.x.ai" && path === "/v1/chat/completions") {
-    const { messages } = await req.json();
+    const request = await req.json();
+    const { messages } = request;
     const c = calls.find((c) => messages[0].content.includes(c.brief));
     c.summaries++;
+    c.summaryRequests.push(request);
     c.reportPrompt = messages[0].content;
     return answer(c, "summary", () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "The pizza is ordered." }) } }] }));
   }

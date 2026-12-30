@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
-import { callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
@@ -13,7 +13,8 @@ const MS_PER_CHAR = 70;
 const PLAYBACK_GRACE_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SUMMARY_TIMEOUT_MS = 30_000;
-const SUMMARY_ATTEMPTS = 2;
+// Tried when the first model is slow or fails. Grok 4.7 can't turn reasoning off, but this model can.
+const SUMMARY_BACKUP = { model: "grok-4.3", effort: "none" };
 // While a call is live, the alarm checks this often that someone is still talking to the callee.
 const CHECK_MS = 30_000;
 const JOIN_MS = 20_000;
@@ -22,7 +23,7 @@ const GIVE_UP_AFTER_MIN = 5;
 // When the callee hangs up, xAI may close its socket just before Twilio's final callback arrives.
 const VOICE_CLOSED_GRACE_MS = 3_000;
 const HANGUP_CHECK_MS = 10_000;
-// Longer than every summary attempt together.
+// Longer than both summary timeouts together.
 const FINALIZE_RETRY_MS = 90_000;
 const MAX_PRESSES_PER_PROMPT = 4;
 // After asking the agent for a goodbye, hang up anyway once nothing has happened for this long.
@@ -47,6 +48,9 @@ export interface StartInput {
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
+
+// A question that timed out carries its own note.
+const withNote = (answers: Answer[]) => (answers.some((a) => a.answer !== null) ? { answers, note: ANSWER_NOTE } : { answers });
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(n)));
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -118,6 +122,7 @@ export class CallJob extends DurableObject<Env> {
   seenTypes = new Set<string>();
   timed = new Set<string>();
   finalizing: Promise<void> | null = null;
+  summaryAttempts = 0;
   // What the agent has said so far in its current turn.
   partial = "";
   live = new Live({
@@ -751,7 +756,7 @@ export class CallJob extends DurableObject<Env> {
       case "check_messages": {
         const answers = this.queue.splice(0);
         // With nothing to report, stay quiet instead of prompting a turn ("Still nothing...").
-        if (answers.length) this.output(callId, { answers }, true);
+        if (answers.length) this.output(callId, withNote(answers), true);
         else this.output(callId, { answers: [], note: "No answer yet. Don't comment on it; carry on only if they talk to you." }, false);
         return;
       }
@@ -769,7 +774,7 @@ export class CallJob extends DurableObject<Env> {
       case "stay_quiet": {
         const waitingFor = Object.hasOwn(QUIET_CHECKS, args.waiting_for) ? (args.waiting_for as keyof typeof QUIET_CHECKS) : "a_person";
         this.emit("quiet", { waiting_for: waitingFor });
-        this.output(callId, { ok: true }, false);
+        this.output(callId, waitingFor === "them_to_confirm" ? { ok: true, note: RECAP_NOTE } : { ok: true }, false);
         this.startQuietTimer(QUIET_CHECKS[waitingFor]);
         this.awaitingConfirmation = waitingFor === "them_to_confirm";
         if (this.heardSinceQuiet) this.extendGoodbye(QUIET_CHECKS[waitingFor].afterMs + GOODBYE_MS);
@@ -807,7 +812,7 @@ export class CallJob extends DurableObject<Env> {
 
   private flush() {
     if (!this.canPrompt) return;
-    if (this.queue.length) this.prompt({ answers: this.queue.splice(0) });
+    if (this.queue.length) this.prompt(withNote(this.queue.splice(0)));
     else if (this.goodbyeDue) this.respond();
   }
 
@@ -833,7 +838,9 @@ export class CallJob extends DurableObject<Env> {
   // The agent can call stay_quiet before its recap has finished playing, so count the silence from the end of the recap.
   private restartConfirmationTimer() {
     if (!this.awaitingConfirmation) return;
-    this.startQuietTimer(QUIET_CHECKS.them_to_confirm);
+    const { afterMs, note } = QUIET_CHECKS.them_to_confirm;
+    // While it still plays, the event that reports its end restarts this. The grace covers an event that never comes.
+    this.startQuietTimer({ afterMs: afterMs + (this.audioPlaying ? PLAYBACK_GRACE_MS : 0), note });
     this.awaitingConfirmation = true;
   }
 
@@ -854,7 +861,7 @@ export class CallJob extends DurableObject<Env> {
     if (!q || !this.job) return;
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE id = ?`, id);
     this.emit("input_timeout", { id });
-    this.queue.push({ question: q.question, answer: null, note: "No answer came in time. Say you'll have to get back to them on that part and keep going." });
+    this.queue.push({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say you'll have to get back to them on that part, and keep going." });
     this.flush();
   }
 
@@ -1066,6 +1073,39 @@ export class CallJob extends DurableObject<Env> {
     else await this.ctx.storage.setAlarm(at);
   }
 
+  // One time limit covers both requests, so a model that rejects the effort gets no extra time.
+  private async askForSummary(prompt: string, model: string, effort: string): Promise<Record<string, any>> {
+    const signal = AbortSignal.timeout(SUMMARY_TIMEOUT_MS);
+    return (await this.requestSummary(prompt, model, effort, signal)) ?? (await this.requestSummary(prompt, model, undefined, signal))!;
+  }
+
+  // Null means that the model may not accept the effort, so it's worth asking again without one.
+  private async requestSummary(prompt: string, model: string, effort: string | undefined, signal: AbortSignal): Promise<Record<string, any> | null> {
+    const startedAt = Date.now();
+    const log = (result: object) => this.emit("debug", { summary_attempt: ++this.summaryAttempts, model, reasoning_effort: effort, ms: Date.now() - startedAt, ...result });
+    try {
+      const res = await fetch("https://api.x.ai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model, reasoning_effort: effort, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" } }),
+        signal,
+      });
+      if (res.status === 400 && effort) {
+        log({ error: "HTTP 400" });
+        return null;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json<any>();
+      const parsed = JSON.parse(body.choices[0].message.content);
+      if (!isObject(parsed)) throw new Error("the summary isn't an object");
+      log({ reasoning_tokens: body.usage?.completion_tokens_details?.reasoning_tokens });
+      return parsed;
+    } catch (err) {
+      log({ error: String(err).slice(0, 120) });
+      throw err;
+    }
+  }
+
   private async summarize(reason: string): Promise<Report> {
     const job = this.job!;
     const said = this.events(0).filter((e) => e.type === "said");
@@ -1085,22 +1125,11 @@ export class CallJob extends DurableObject<Env> {
     const questions = this.questions()
       .map((q) => `- ${q.question} → ${q.answer ?? "(no answer)"}`)
       .join("\n");
+    const prompt = summaryPrompt(job, lines.join("\n"), questions);
     let failure: unknown;
-    for (let attempt = 1; attempt <= SUMMARY_ATTEMPTS; attempt++) {
+    for (const { model, effort } of [{ model: this.env.SUMMARY_MODEL || "grok-4.7", effort: "low" }, SUMMARY_BACKUP]) {
       try {
-        const res = await fetch("https://api.x.ai/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: this.env.SUMMARY_MODEL || "grok-4.7",
-            messages: [{ role: "user", content: summaryPrompt(job, lines.join("\n"), questions) }],
-            response_format: { type: "json_object" },
-          }),
-          signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = await res.json<any>();
-        const parsed = JSON.parse(body.choices[0].message.content);
+        const parsed = await this.askForSummary(prompt, model, effort);
         const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
         return {
           outcome,
@@ -1112,7 +1141,6 @@ export class CallJob extends DurableObject<Env> {
         };
       } catch (err) {
         failure = err;
-        this.emit("debug", { summary_attempt: attempt, error: String(err).slice(0, 120) });
       }
     }
     const outcome = job.endCall?.outcome ?? "partial";

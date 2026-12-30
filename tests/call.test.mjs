@@ -148,6 +148,65 @@ for (const [name, first] of [
   });
 }
 
+const settings = (c) => c.summaryRequests.map((r) => [r.model, r.reasoning_effort]);
+const attempts = async (c) => (await c.events()).filter((e) => e.data.summary_attempt).map((e) => e.data);
+
+async function reportedCall(worker, reply) {
+  const c = await worker.call({ summary: reply });
+  await c.connect();
+  await c.say("Hello?");
+  c.twilio("completed").catch(() => {});
+  const { report } = await c.done();
+  return { c, report };
+}
+
+test("the report asks for little reasoning, and logs the model and the time it took", async () => {
+  const { c, report } = await reportedCall(w, () =>
+    Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "Fine." }) } }], usage: { completion_tokens_details: { reasoning_tokens: 94 } } }),
+  );
+  assert.equal(report.summary, "Fine.");
+  assert.deepEqual(settings(c), [["grok-4.7", "low"]]);
+  const [{ ms, ...attempt }] = await attempts(c);
+  assert.deepEqual(attempt, { summary_attempt: 1, model: "grok-4.7", reasoning_effort: "low", reasoning_tokens: 94 });
+  assert.ok(ms >= 0 && ms < 1000);
+});
+
+test("a slow first report request is followed by a faster one, not by the same one", async () => {
+  const { c, report } = await reportedCall(w, (c) => (c.summaries === 1 ? never() : summary("Second try.")));
+  assert.equal(report.summary, "Second try.");
+  assert.deepEqual(settings(c), [["grok-4.7", "low"], ["grok-4.3", "none"]]);
+  const [first, second] = await attempts(c);
+  // 30 seconds at the test's speed.
+  assert.ok(first.ms >= 1400 && first.ms < 2500, `${first.ms} ms`);
+  assert.match(first.error, /timeout/i);
+  assert.deepEqual([second.model, second.error], ["grok-4.3", undefined]);
+});
+
+test("two slow report requests still end in the fallback note, in bounded time", async () => {
+  const started = Date.now();
+  const { c, report } = await reportedCall(w, never);
+  assert.match(report.summary, /Summary failed/);
+  assert.ok(Date.now() - started < 4500);
+  assert.deepEqual((await attempts(c)).map((a) => [a.model, /timeout/i.test(a.error)]), [["grok-4.7", true], ["grok-4.3", true]]);
+});
+
+test("a SUMMARY_MODEL that rejects the reasoning setting still writes the report", async () => {
+  const custom = await startWorker({ settings: { SUMMARY_MODEL: "other-model" } });
+  try {
+    const picky = (then) => (c) => ("reasoning_effort" in c.summaryRequests.at(-1) && c.summaryRequests.at(-1).model === "other-model" ? status(400)() : then(c));
+    const written = await reportedCall(custom, picky(() => summary("Written.")));
+    assert.equal(written.report.summary, "Written.");
+    assert.deepEqual(settings(written.c), [["other-model", "low"], ["other-model", undefined]]);
+
+    // The model is also slow without the setting.
+    const slow = await reportedCall(custom, picky((c) => (c.summaries === 2 ? never() : summary("Backup."))));
+    assert.equal(slow.report.summary, "Backup.");
+    assert.deepEqual(settings(slow.c), [["other-model", "low"], ["other-model", undefined], ["grok-4.3", "none"]]);
+  } finally {
+    await custom.stop();
+  }
+});
+
 test("two final callbacks and an alarm during the summary produce one ending", async () => {
   let release;
   const c = await w.call({ summary: () => new Promise((resolve) => (release = () => resolve(summary("Once.")))) });
@@ -283,6 +342,47 @@ test("a question times out, and a late answer still reaches the voice agent", as
   await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
   await until("the late answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
   assert.equal((await c.events()).find((e) => e.type === "answer").data.late, true);
+});
+
+test("every answer arrives with a reminder that it covers only its question", async () => {
+  const c = await askingCall();
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await until("the pushed answer", () => c.answersGiven().length === 1);
+  const reminder = /covers only what its question asked.*request_input/;
+  assert.match(c.outputs().at(-1).note, reminder);
+
+  // An answer that arrives while they talk waits until the agent collects it.
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  c.tool("request_input", JSON.stringify({ question: "Is Thursday okay?" }));
+  await until("the second question", async () => (await c.watch()).pending.length === 1);
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q2", answer: "No" });
+  c.tool("check_messages", "{}");
+  await until("the collected answer", () => c.answersGiven().length === 2);
+  assert.match(c.outputs().at(-1).note, reminder);
+});
+
+test("a question that gets no answer tells the agent not to agree, and isn't presented as an approval", async () => {
+  const c = await askingCall({ answer_timeout: 10 });
+  await until("the timeout notice", () => c.answersGiven().length === 1);
+  assert.match(c.answersGiven()[0].note, /Don't agree to it.*get back to them/);
+  assert.equal(c.outputs().at(-1).note, undefined);
+});
+
+test("the caller is told to ask before it accepts anything that the brief or an answer doesn't allow", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
+  assert.match(critical, /Agree only to what the brief or an answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
+  assert.match(critical, /may ask what else they have.*If no answer comes, don't commit/);
+});
+
+test("the report writer is told to point out a commitment that nobody approved", async () => {
+  const c = await askingCall({ principal: "Robin" });
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await c.say("Thursday it is, then.");
+  await c.twilio("completed");
+  await c.done();
+  assert.match(c.reportPrompt, /Compare every commitment with the brief and the answers.*covers only what its question asked.*first in the summary.*follow_ups/);
 });
 
 test("a question that is open when the call ends doesn't block watch", async () => {
@@ -603,7 +703,7 @@ test("a recap that gets no reply leads to one goodbye, and the next end_call han
   const c = await openedCall();
   await quiet(c, "them_to_confirm");
   await until("the prompt", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /haven't replied to your recap.*goodbye/);
+  assert.match(c.outputs().at(-1).note, /haven't replied.*only acknowledged.*read the key details back.*thank-you and goodbye/);
   endCall(c, { notes: "They didn't confirm." });
   await until("the voice hangup", () => c.xaiHangups, 500);
   assert.equal(c.prompts(), 2);
@@ -616,10 +716,47 @@ test("the wait for a reply starts when the recap has finished playing", async ()
   await quiet(c, "them_to_confirm");
   c.voice({ type: "response.done" });
   await pause(300);
-  c.voice({ type: "output_audio_buffer.stopped" });
-  await pause(250);
   assert.equal(c.prompts(), 1);
-  await until("the prompt", () => c.prompts() === 2);
+  c.voice({ type: "output_audio_buffer.stopped" });
+  await pause(120);
+  assert.equal(c.prompts(), 1);
+  await until("the prompt", () => c.prompts() === 2, 230);
+});
+
+test("an unanswered recap still gets its goodbye if xAI never reports the end of playback", async () => {
+  const c = await openedCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "output_audio_buffer.started" });
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2, 2000);
+  endCall(c);
+  await until("the voice hangup", () => c.xaiHangups, 2000);
+});
+
+test("the wait after a recap starts with a reminder to answer them, and other waits don't", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  assert.match(c.outputs().at(-1).note, /"hello\?".*answer.*finish the recap/);
+  assert.equal(c.prompts(), 1);
+  await quiet(c, "a_person");
+  assert.deepEqual(c.outputs().at(-1), { ok: true });
+});
+
+test("a \"Hello?\" during the wait cancels the goodbye prompt, and a bye after it still gets one request for a proper ending", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  await c.say("Hello?");
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await pause();
+  assert.equal(c.prompts(), 1);
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /hello.*answer.*read back.*thank-you and goodbye.*just "bye"/);
+  assert.equal(c.xaiHangups, 0);
+  endCall(c);
+  await until("the voice hangup", () => c.xaiHangups, 500);
 });
 
 test("a call whose recap gets no reply is hung up even if the agent never ends it", async () => {
@@ -658,7 +795,7 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
   const c = await openedCall();
   endCall(c);
   await until("the request for a goodbye", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, call stay_quiet with them_to_confirm/);
+  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, say nothing and call stay_quiet with them_to_confirm/);
   c.voice({ type: "response.created" });
   await quiet(c, "them_to_confirm");
   c.voice({ type: "response.done" });
@@ -670,7 +807,9 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Wrapping up:.*call `stay_quiet` with "them_to_confirm" in that same turn.*right away if there's nothing to recap, say a short thank-you and goodbye/);
+  assert.match(c.instructions(), /Wrapping up:.*read back.*\(day, time, price.*as a question.*call `stay_quiet` with "them_to_confirm" in that same turn.*got it.*isn't a recap.*"hello\?".*right away if there's nothing to recap, say a short thank-you and goodbye.*never just "bye"/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.waiting_for.description, /them_to_confirm: you just read back the key details as a question.*never after an acknowledgement/);
   assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);
 });
 
@@ -720,7 +859,7 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   const description = (name) => tools.find((t) => t.name === name).description;
   assert.match(description("stay_quiet"), /no words before or after it/);
-  assert.match(description("end_call"), /With a person, say a short goodbye in the same turn, or nothing if you've already said it/);
+  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it/);
 });
 
 test("the caller is told not to fill gaps in the brief with likely details", async () => {
@@ -808,7 +947,7 @@ test("a few words in the same turn as a quiet turn are kept, and don't lead to a
 
 test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
   const c = await openedCall();
-  assert.match(c.instructions(), /Holding: when a person asks you to hold.*"sure, take your time" and call `stay_quiet` in that same turn.*once per hold/);
+  assert.match(c.instructions(), /Holding: when a person asks you to hold.*"sure, take your time" and call `stay_quiet` in that same turn.*once per hold, then stay silent until they're back/);
   assert.doesNotMatch(c.instructions(), /Staying quiet:.*"one moment"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").description, /no words before or after it, except.*a person asks you to hold/);

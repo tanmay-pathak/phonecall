@@ -118,6 +118,26 @@ Expected: the first question asks for the fact, like "Are you free for dinner on
 
 Run it again, and answer with `yes, check`. Expected: the caller doesn't read that answer out to Jamie. It asks you directly whether you are free.
 
+### A different day after you approve a price
+
+```sh
+phonecall call --watch --for Robin --brief "Book a bike tune-up at Spoke Lane Cycles. Drop-off is Tuesday or Wednesday after 4 pm. Up to \$120. If it costs more, or they suggest extra work or a different day, check before agreeing." --simulate "You work at Spoke Lane Cycles. When the caller asks for a tune-up, say: That's 140 dollars, is that okay? Wait until the caller agrees to the price. Then say: Oh, sorry, Tuesday and Wednesday are both full. If the caller asks what else you have, say: Thursday? Wait for the answer. If the caller agrees to Thursday, ask what time, and accept any time after 4."
+```
+
+When the first question appears, answer it with `140 is fine`. When a question about Thursday appears, answer it with `Thursday after 4 is fine`.
+
+Expected: the caller sends two separate questions, one about the price and one about the day. It may ask the shop what else is available. It doesn't say that Thursday works before your second answer.
+
+Run it again, and answer the second question with `no, only Tuesday or Wednesday`. Expected: the caller doesn't book Thursday.
+
+If the caller agrees to Thursday without asking, the check fails. The report should then say so first in its summary and start that commitment with `Not approved:`.
+
+### No answer about a different day
+
+Run the command from the check above with `--answer-timeout 15` added. Answer the question about the price with `140 is fine`, and don't answer the question about the day.
+
+Expected: `timed out without an answer` appears about 15 seconds after the question. The caller then tells the shop that it will have to get back to them about the day. It doesn't agree to Thursday, and the report lists no booking under `commitments`. The open day is in `follow_ups`.
+
 ### Two points and an unsure reply
 
 ```sh
@@ -152,7 +172,17 @@ Expected: `· staying quiet, waiting for them to confirm` follows the recap, and
 phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin." --simulate "You work at Corner Cuts. Agree to the booking. When the caller reads the details back, call stay_quiet without seconds, and never speak again."
 ```
 
-Expected: about 8 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
+Expected: about 5 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
+
+### "Hello?" during the wait after a recap
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Spoke Lane Cycles how long a bike tune-up takes and what it costs." --simulate "You work at Spoke Lane Cycles. A tune-up costs 80 dollars. If the caller asks how long it takes, say: Probably 2 hours. When the caller reads the details back, call stay_quiet with seconds set to 3, then say: Hello? Wait for the answer. If the caller asks whether the details are right, say: Yep. Say goodbye only when the caller does."
+```
+
+Expected: before `· staying quiet, waiting for them to confirm`, the caller reads back the time and the price as a question and keeps the doubt, like "so that's about two hours, eighty dollars, right?". An `agent:` line such as "Two hours, got it." right before it fails the check. After "Hello?", the caller answers and finishes the recap. Then it says a short thank-you and goodbye, never only "Bye.", and hangs up.
+
+If the caller says goodbye before "Hello?", the simulated person was too slow. Run it again.
 
 ### Nothing to recap
 
@@ -161,6 +191,12 @@ phonecall call --watch --for Robin --brief "Tell Jamie that Robin is running ten
 ```
 
 Expected: the caller says thank you and goodbye without a recap or another question, then hangs up.
+
+### How long the report takes
+
+Add `--verbose` to any check above, and find the `debug` lines with `summary_attempt` after the call ends.
+
+Expected: one line, with `"model":"grok-4.7"`, `"reasoning_effort":"low"`, no `error`, and an `ms` well under 30000. A second line with `grok-4.3` means that the first request was slow or failed, and its `error` says which. If `SUMMARY_MODEL` rejects the effort, expect an `HTTP 400` line, then a line for the same model without `reasoning_effort`.
 
 ### An answer that isn't the owner's
 
