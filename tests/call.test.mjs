@@ -947,7 +947,7 @@ test("a few words in the same turn as a quiet turn are kept, and don't lead to a
 
 test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
   const c = await openedCall();
-  assert.match(c.instructions(), /Holding: when a person asks you to hold.*"sure, take your time" and call `stay_quiet` in that same turn.*once per hold/);
+  assert.match(c.instructions(), /Holding: when a person asks you to hold.*"sure, take your time" and call `stay_quiet` in that same turn.*once per hold, then stay silent until they're back/);
   assert.doesNotMatch(c.instructions(), /Staying quiet:.*"one moment"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").description, /no words before or after it, except.*a person asks you to hold/);
