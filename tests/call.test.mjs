@@ -795,13 +795,118 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
   const c = await openedCall();
   endCall(c);
   await until("the request for a goodbye", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, say nothing and call stay_quiet with them_to_confirm/);
   c.voice({ type: "response.created" });
   await quiet(c, "them_to_confirm");
   c.voice({ type: "response.done" });
   await until("the prompt", () => c.prompts() === 3);
   assert.equal(c.xaiHangups, 0);
   await until("the voice hangup", () => c.xaiHangups, 3000);
+});
+
+// One turn in which the agent speaks and its audio finishes playing.
+function speak(c, transcript, act = () => {}) {
+  c.voice({ type: "response.created" });
+  c.voice({ type: "output_audio_buffer.started" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript });
+  act();
+  c.voice({ type: "response.done" });
+  c.voice({ type: "output_audio_buffer.stopped" });
+}
+const talks = (c, on) => c.voice({ type: `input_audio_buffer.speech_${on ? "started" : "stopped"}` });
+
+for (const goodbye of ["this_turn", "earlier"]) {
+  test(`a goodbye that was said ${goodbye === "earlier" ? "in an earlier turn" : "with end_call"} isn't followed by another turn, and the call ends after a short silence`, async () => {
+    const c = await openedCall();
+    if (goodbye === "earlier") speak(c, "Perfect, thanks so much, bye.");
+    speak(c, goodbye === "earlier" ? "" : "Perfect, thanks so much, bye.", () => endCall(c, { goodbye }));
+    await pause(130);
+    assert.equal(c.xaiHangups, 0);
+    await until("the voice hangup", () => c.xaiHangups, 600);
+    assert.equal(c.prompts(), 1);
+    assert.equal((await ended(c)).notes, "Ordered.");
+  });
+}
+
+for (const [name, goodbye, words] of [
+  ["hasn't said goodbye", "not_yet", "They can let the server know."],
+  ["doesn't say whether it said goodbye", undefined, "They can let the server know."],
+  ["claims a goodbye in a turn without words", "this_turn", ""],
+]) {
+  test(`an agent that ${name} still gets a turn for it`, async () => {
+    const c = await openedCall();
+    speak(c, words, () => endCall(c, { goodbye }));
+    await until("the prompt", () => c.prompts() === 2);
+    assert.equal(c.xaiHangups, 0);
+    speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+    await until("the voice hangup", () => c.xaiHangups, 800);
+    assert.equal(c.prompts(), 2);
+  });
+}
+
+test("someone gets time to react to a last answer before the agent is asked for its goodbye", async () => {
+  const c = await openedCall();
+  speak(c, "They can let the server know.", () => endCall(c, { goodbye: "not_yet" }));
+  await pause(130);
+  assert.equal(c.prompts(), 1);
+  talks(c, true);
+  await pause(400);
+  talks(c, false);
+  // xAI replies to them by itself.
+  speak(c, "Yeah, any table is fine.");
+  await pause(400);
+  assert.deepEqual([c.prompts(), c.xaiHangups], [1, 0]);
+  endCall(c, { goodbye: "earlier" });
+  await until("the voice hangup", () => c.xaiHangups, 800);
+});
+
+test("a question after the goodbye is answered before the call ends", async () => {
+  const c = await openedCall();
+  speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  talks(c, true);
+  await pause(400);
+  assert.equal(c.xaiHangups, 0);
+  talks(c, false);
+  speak(c, "It's under Robin.");
+  await pause(400);
+  assert.equal(c.xaiHangups, 0);
+  assert.equal(c.sent.filter((m) => m.type === "response.cancel").length, 0);
+});
+
+test("a last answer with the second end_call leaves time for a reply, then the call ends without another turn", async () => {
+  const c = await openedCall();
+  endCall(c, { goodbye: "not_yet" });
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  speak(c, "They can let the server know. Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  await pause(130);
+  assert.equal(c.xaiHangups, 0);
+  talks(c, true);
+  await pause(500);
+  assert.equal(c.xaiHangups, 0);
+  talks(c, false);
+  c.voice({ type: "response.created" });
+  await until("the voice hangup", () => c.xaiHangups, 400);
+  assert.equal(c.sent.filter((m) => m.type === "response.cancel").length, 1);
+  assert.equal(c.prompts(), 2);
+});
+
+test("noise can't put off the hangup after the second end_call more than once", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  speak(c, "Thanks so much, bye.", () => endCall(c));
+  for (let i = 0; i < 20 && !c.xaiHangups; i++) {
+    talks(c, i % 2 === 0);
+    await pause(30);
+  }
+  assert.equal(c.xaiHangups, 1);
+});
+
+test("an answer that arrives after the goodbye doesn't start another turn", async () => {
+  const c = await waitingCall();
+  speak(c, "I'll get back to you. Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  await answerQ1(c);
+  await until("the voice hangup", () => c.xaiHangups, 800);
+  assert.equal(c.prompts(), 1);
 });
 
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {

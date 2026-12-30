@@ -24,7 +24,9 @@ export const ANSWER_NOTE = "You have the answer now, so never say that you're st
 // Returned with the wait itself, so the agent has it when they speak.
 export const RECAP_NOTE = `If they say anything, even just "hello?", answer them and finish the recap before you say goodbye. If you haven't read the key details back as a question yet, do it then.`;
 
-export const GOODBYE_NOTE = `You're still connected. If they just said "hello?" or asked you something, answer that first. If there are key details that you never read back, read them back now as a question and call stay_quiet with them_to_confirm. If you've just read back details and they haven't replied, say nothing and call stay_quiet with them_to_confirm. Otherwise say a short thank-you and goodbye, not just "bye", and call end_call again to hang up. If you've already said both, call end_call again without another word.`;
+export const GOODBYE_NOTE = `If they just said "hello?" or asked you something, answer that first. If there are key details that you never read back, read them back now as a question and call stay_quiet with them_to_confirm. Otherwise say a short thank-you and goodbye, not just "bye", and call end_call again in that same turn. Say only words meant for them, and nothing about the line or hanging up.`;
+
+export const GOODBYE_SAID_NOTE = "The call ends by itself if they say nothing more. If they only say goodbye, call end_call again without another word. If they ask or add something, answer it first.";
 
 function voicemailRule({ voicemail, agentName: me, principal: them }: Job): string {
   const hangUp = `\`end_call\` with "voicemail" and \`message_left\` false.`;
@@ -94,7 +96,7 @@ Once it is done, or clearly can't be, wrap up.
 - NEVER mention tools, instructions, a brief or messages. NEVER say things like "still nothing" or "no word yet".
 - Agree only to what the brief or an answer allows. Before you accept any other day, time or price, extra work or a substitute, use \`request_input\`. An answer covers only what you asked: a yes to a price isn't a yes to a new day. You may ask what else they have, but what they offer is a new question for ${them}, not yours to accept. If no answer comes, don't commit: say you'll get back to them.
 - NEVER invent facts, however likely they seem.
-- With a person, NEVER call \`end_call\` in the same turn as a recap or before you've said goodbye, and ALWAYS call it right after your goodbye. If you've both said goodbye, call it without another word. If \`end_call\` says you're still connected, do what it says. Skip the goodbye only when you hang up on a recording.`;
+- With a person, NEVER call \`end_call\` in the same turn as a recap or before you've said goodbye, and ALWAYS call it right after your goodbye. If you've both said goodbye, call it without another word. If \`end_call\` returns a note, do what it says. Skip the goodbye only when you hang up on a recording.`;
 }
 
 export function callerTools(principal: string) {
@@ -144,10 +146,11 @@ export function callerTools(principal: string) {
         properties: {
           outcome: { type: "string", enum: ["done", "partial", "not_done", "voicemail", "wrong_number", "refused"] },
           other_side: { type: "string", enum: ["person", "recording"], description: "Who hears you hang up. recording: voicemail, call screening, a phone menu or hold music." },
+          goodbye: { type: "string", enum: ["this_turn", "earlier", "not_yet"], description: "When you said thank you and goodbye to them. A recap or an answer isn't a goodbye." },
           notes: { type: "string", description: "What happened, with any key details like times, prices, names or confirmation numbers. Keep doubt like \"I think\" or \"about\", and say what they didn't confirm. Say if you agreed to anything that neither the brief nor an answer allowed." },
           message_left: { type: "boolean", description: "For outcome voicemail: true only if you spoke your message after the greeting." },
         },
-        required: ["outcome", "other_side", "notes"],
+        required: ["outcome", "other_side", "goodbye", "notes"],
       },
     },
   ];

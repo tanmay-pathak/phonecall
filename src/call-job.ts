@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
-import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView } from "./protocol";
 import type { Refusal } from "./limits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
@@ -29,6 +29,8 @@ const REPLY_STARTS_MS = 400;
 const CANCEL_MS = 2_000;
 // After asking the agent for a goodbye, hang up anyway once nothing has happened for this long.
 const GOODBYE_MS = 20_000;
+// How long they get to reply to the agent's last words before the call moves on to its end.
+const LAST_REPLY_MS = 4_000;
 // Longer while they talk, so that a long last remark isn't cut off.
 const GOODBYE_SPEECH_MS = 60_000;
 // Kept out of the job, because reports return the job.
@@ -97,8 +99,15 @@ export class CallJob extends DurableObject<Env> {
   hangupPending = false;
   hangupTimer: ReturnType<typeof setTimeout> | null = null;
   goodbyeAsked = false;
-  // The agent still has to be prompted for that goodbye.
-  goodbyeDue = false;
+  // What happens once they've had time to reply after that: a prompt for the goodbye, or the hangup if it was said.
+  closing: "say_goodbye" | "hang_up" | null = null;
+  closingTimer: ReturnType<typeof setTimeout> | null = null;
+  // The agent has spoken in its current turn.
+  spokeThisTurn = false;
+  // They haven't spoken since the agent's last words.
+  awaitingReply = false;
+  // The agent has ended the call for good, but they may still reply to its last words once.
+  lastReplyOpen = false;
   goodbyeTimer: ReturnType<typeof setTimeout> | null = null;
   // Set while the agent waits for a reply to its recap.
   awaitingConfirmation = false;
@@ -610,7 +619,10 @@ export class CallJob extends DurableObject<Env> {
       case "response.created":
         this.responseActive = true;
         this.responseStartedAt = Date.now();
-        this.goodbyeDue = false;
+        this.spokeThisTurn = false;
+        this.stopClosing();
+        // The agent has already ended the call, so nobody should hear another turn.
+        if (this.hangupPending) send(this.agent, { type: "response.cancel" });
         if (this.heardSinceQuiet) this.extendGoodbye(GOODBYE_MS);
         this.setPartial("");
         this.clearQuietTimer();
@@ -619,8 +631,7 @@ export class CallJob extends DurableObject<Env> {
         this.replaceStaleTurn();
         break;
       case "response.output_audio_transcript.delta":
-        this.turnUsed();
-        this.answerUnused = false;
+        this.spoke();
         if (typeof e.delta === "string") this.setPartial(this.partial + e.delta);
         break;
       case "response.output_audio.delta":
@@ -633,8 +644,7 @@ export class CallJob extends DurableObject<Env> {
       case "response.output_audio_transcript.done": {
         const text = e.transcript?.trim();
         if (!text) break;
-        this.turnUsed();
-        this.answerUnused = false;
+        this.spoke();
         this.emit("said", { who: "agent", text });
         this.setPartial("");
         this.audioEndsAt = Math.max(this.audioEndsAt, this.responseStartedAt + text.length * MS_PER_CHAR);
@@ -649,12 +659,9 @@ export class CallJob extends DurableObject<Env> {
         this.audioPlaying = false;
         this.audioEndsAt = Date.now();
         this.restartConfirmationTimer();
+        this.startClosingTimer();
         if (this.heardSinceQuiet) this.extendGoodbye(GOODBYE_MS);
-        if (this.hangupTimer && !this.ending) {
-          clearTimeout(this.hangupTimer);
-          this.hangupTimer = null;
-          this.scheduleHangup();
-        }
+        if (this.hangupTimer && !this.ending) this.scheduleHangup();
         break;
       case "conversation.item.added": {
         // xAI puts the caller's transcript on the committed user item; there is no separate transcription event.
@@ -674,8 +681,9 @@ export class CallJob extends DurableObject<Env> {
         this.setSpeaking(true);
         this.time("first_speech_heard");
         this.heardSinceQuiet = true;
-        // xAI answers their speech by itself, and that turn can say the goodbye.
-        this.goodbyeDue = false;
+        this.awaitingReply = false;
+        this.clearClosingTimer();
+        if (this.lastReplyOpen) this.scheduleHangup(GOODBYE_SPEECH_MS);
         if (this.recapUnanswered) this.resumeAfterRecap();
         else this.extendGoodbye(GOODBYE_SPEECH_MS);
         this.clearQuietTimer();
@@ -685,6 +693,12 @@ export class CallJob extends DurableObject<Env> {
       case "input_audio_buffer.speech_stopped":
         this.setSpeaking(false);
         this.extendGoodbye(GOODBYE_MS);
+        // xAI usually replies by itself, and that turn can say the goodbye. This covers a noise that gets no reply.
+        this.startClosingTimer(LAST_REPLY_MS);
+        if (this.lastReplyOpen) {
+          this.lastReplyOpen = false;
+          this.scheduleHangup();
+        }
         this.clearReplyTimer();
         this.replyTimer = setTimeout(() => {
           this.replyTimer = null;
@@ -700,8 +714,9 @@ export class CallJob extends DurableObject<Env> {
         this.responseActive = false;
         this.setPartial("");
         this.restartConfirmationTimer();
-        if (this.hangupPending) this.scheduleHangup();
-        else this.flush();
+        this.startClosingTimer();
+        if (!this.hangupPending) this.flush();
+        else if (!this.hangupTimer) this.scheduleHangup();
         break;
       case "error":
         this.emit("error", { message: e.error?.message ?? JSON.stringify(e).slice(0, 300) });
@@ -732,6 +747,7 @@ export class CallJob extends DurableObject<Env> {
         setTimeout(() => this.expireQuestion(id), job.answerTimeoutSec * 1000);
         // A new question means the call goes on.
         this.clearGoodbyeTimer();
+        this.stopClosing();
         return;
       }
       case "check_messages": {
@@ -758,8 +774,13 @@ export class CallJob extends DurableObject<Env> {
           notes: args.notes,
           ...(args.outcome === "voicemail" && typeof args.message_left === "boolean" ? { message_left: args.message_left } : {}),
         };
-        if (args.other_side === "person" && args.outcome !== "voicemail" && !this.goodbyeAsked && !this.hangupPending) return this.askForGoodbye(callId, endCall);
+        if (args.other_side === "person" && args.outcome !== "voicemail" && !this.goodbyeAsked && !this.hangupPending) {
+          const said = args.goodbye === "earlier" || (args.goodbye === "this_turn" && this.spokeThisTurn);
+          if (!said || this.awaitingReply || this.userSpeaking) return this.closeCall(callId, endCall, said);
+        }
         this.output(callId, { ok: true }, false);
+        // Someone who ignored the recap has had their time to reply.
+        if (!this.hangupPending) this.lastReplyOpen = args.other_side === "person" && args.outcome !== "voicemail" && !this.recapUnanswered && (this.awaitingReply || this.userSpeaking);
         this.finish(endCall);
         return;
       }
@@ -776,7 +797,7 @@ export class CallJob extends DurableObject<Env> {
   private respond() {
     if (!this.agent) return;
     this.clearQuietTimer();
-    this.goodbyeDue = false;
+    this.stopClosing();
     this.answerUnused = false;
     send(this.agent, { type: "response.create" });
     this.responseActive = true;
@@ -788,9 +809,10 @@ export class CallJob extends DurableObject<Env> {
       this.give(withNote(this.queue.splice(0)));
       this.answerUnused = true;
     }
-    if (!this.canPrompt) return;
+    // After the goodbye, only their words can bring another turn.
+    if (!this.canPrompt || this.closing === "hang_up") return;
     if (this.queue.length) this.prompt(withNote(this.queue.splice(0)));
-    else if (this.goodbyeDue || this.answerUnused) this.respond();
+    else if (this.answerUnused) this.respond();
   }
 
   // An answer has to reach the agent before its next words, or it says that it's still checking.
@@ -810,6 +832,13 @@ export class CallJob extends DurableObject<Env> {
       this.responseActive = false;
       this.flush();
     }, CANCEL_MS);
+  }
+
+  private spoke() {
+    this.turnUsed();
+    this.answerUnused = false;
+    this.spokeThisTurn = true;
+    this.awaitingReply = true;
   }
 
   private turnUsed() {
@@ -898,18 +927,46 @@ export class CallJob extends DurableObject<Env> {
     this.clearGoodbyeTimer();
   }
 
-  // Asked once, so the next end_call hangs up.
-  private askForGoodbye(callId: string, endCall: NonNullable<Job["endCall"]>) {
+  // The first end_call with a person. The call ends without another turn if the agent has said goodbye. The next end_call always hangs up.
+  private closeCall(callId: string, endCall: NonNullable<Job["endCall"]>, goodbyeSaid: boolean) {
     this.goodbyeAsked = true;
-    this.goodbyeDue = !this.userSpeaking;
+    this.closing = goodbyeSaid ? "hang_up" : "say_goodbye";
     this.heardSinceQuiet = this.userSpeaking;
     // The report needs this if they hang up first.
     this.job!.endCall = endCall;
     this.ctx.waitUntil(this.save());
-    this.emit("debug", { goodbye_requested: true });
-    this.output(callId, { status: "still_connected", note: GOODBYE_NOTE }, false);
-    this.startGoodbyeTimer(this.userSpeaking ? GOODBYE_SPEECH_MS : GOODBYE_MS);
-    this.flush();
+    this.clearQuietTimer();
+    this.emit("debug", { closing: this.closing });
+    this.output(callId, { status: "waiting", note: goodbyeSaid ? GOODBYE_SAID_NOTE : GOODBYE_NOTE }, false);
+    this.startGoodbyeTimer(Math.max(this.audioEndsAt - Date.now(), 0) + (this.userSpeaking ? GOODBYE_SPEECH_MS : GOODBYE_MS));
+    this.startClosingTimer();
+  }
+
+  // Runs again when the agent's turn or its audio ends, so the wait counts from its last words.
+  private startClosingTimer(replyMs = this.awaitingReply ? LAST_REPLY_MS : 0) {
+    this.clearClosingTimer();
+    if (!this.closing || this.userSpeaking) return;
+    const wait = this.audioPlaying ? PLAYBACK_GRACE_MS : replyMs;
+    this.closingTimer = setTimeout(
+      () => {
+        // The end of the turn in progress starts this again.
+        if (!this.canPrompt) return;
+        if (this.closing === "hang_up") return this.finish(this.job!.endCall!);
+        this.startGoodbyeTimer(GOODBYE_MS);
+        this.respond();
+      },
+      Math.max(this.audioEndsAt - Date.now(), 0) + wait,
+    );
+  }
+
+  private clearClosingTimer() {
+    if (this.closingTimer) clearTimeout(this.closingTimer);
+    this.closingTimer = null;
+  }
+
+  private stopClosing() {
+    this.closing = null;
+    this.clearClosingTimer();
   }
 
   private startGoodbyeTimer(ms: number) {
@@ -918,7 +975,7 @@ export class CallJob extends DurableObject<Env> {
       if (this.ending || this.over) return;
       this.finish(this.job!.endCall ?? { outcome: "partial", notes: "They didn't reply to the recap." });
       // finish() waits for a turn in progress to end, and that may never happen.
-      this.scheduleHangup();
+      if (!this.hangupTimer) this.scheduleHangup();
     }, ms);
   }
 
@@ -940,10 +997,10 @@ export class CallJob extends DurableObject<Env> {
     if (!this.responseActive) this.scheduleHangup();
   }
 
-  private scheduleHangup() {
-    if (this.hangupTimer) return;
+  private scheduleHangup(replyMs = this.lastReplyOpen ? (this.userSpeaking ? GOODBYE_SPEECH_MS : LAST_REPLY_MS) : 1200) {
+    if (this.hangupTimer) clearTimeout(this.hangupTimer);
     // Digits take far longer to say than the estimate, so a callback number could be cut off.
-    const wait = Math.max(this.audioEndsAt - Date.now(), 0) + (this.audioPlaying ? PLAYBACK_GRACE_MS : 1200);
+    const wait = Math.max(this.audioEndsAt - Date.now(), 0) + (this.audioPlaying ? Math.max(PLAYBACK_GRACE_MS, replyMs) : replyMs);
     this.hangupTimer = setTimeout(() => this.ctx.waitUntil(this.endCall()), wait);
   }
 
@@ -1049,7 +1106,7 @@ export class CallJob extends DurableObject<Env> {
     this.setSpeaking(false);
     this.setStatus("ended", { reason: job.endReason });
     this.live.callEnded(!!job.listen);
-    for (const timer of [this.openerTimer, this.hangupTimer, this.goodbyeTimer, this.quietTimer, this.simTimer, this.replyTimer, this.cancelTimer]) if (timer) clearTimeout(timer);
+    for (const timer of [this.openerTimer, this.hangupTimer, this.goodbyeTimer, this.quietTimer, this.simTimer, this.replyTimer, this.cancelTimer, this.closingTimer]) if (timer) clearTimeout(timer);
     for (const ws of [this.agent, this.sim]) {
       try {
         ws?.close(1000, "call ended");
