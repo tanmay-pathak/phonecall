@@ -65,7 +65,7 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
       const { question_id, answer } = await body(req);
       if (typeof question_id !== "string" || typeof answer !== "string" || !answer.trim()) return error("question_id and answer are required", 400);
       if (answer.length > MAX_ANSWER) return error(`answer is too long (${MAX_ANSWER} characters max)`, 400);
-      const result = await job(env, id).reply(question_id, answer.trim());
+      const result = await job(env, id).reply(question_id, answer.trim(), "web");
       return "error" in result ? error(result.error, 409) : Response.json({ delivered: result.delivered });
     }
     case "POST calls/:id/hangup": {

@@ -171,7 +171,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 - `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in.
 - The first time the caller tries to hang up on a person, `end_call` asks it to say goodbye. The next `end_call` hangs up. If none comes, a timer does it.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
-- Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away.
+- Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away. The `answer` event records the route in `via`: `web`, `api` (the CLI and scripts) or `mcp`. The route doesn't show whether the owner or an assistant wrote the answer, so the caller doesn't present it as the owner's words unless the answer says so.
 - When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript. If that fails twice, the report holds the caller's own note instead.
 - To let you listen, TwiML `<Start><Stream>` sends Twilio's copy of both sides to the call's Durable Object, next to the SIP connection and not in its path. The stream proves itself with a random secret that works for one call. If the stream fails, the call goes on and the page says that the audio is unavailable.
 - The web pages are the plain files in `web/`, served by the Worker. Signing in swaps the token for a random session cookie that scripts can't read. The pages use only that cookie, and the CLI and MCP use only the token.

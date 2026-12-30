@@ -68,7 +68,7 @@ export default {
     if (b === "reply" && req.method === "POST") {
       const { question_id, answer } = await req.json<{ question_id?: string; answer?: string }>();
       if (!question_id || typeof answer !== "string") return json({ error: "question_id and answer are required" }, 400);
-      const result = await stub.reply(question_id, answer);
+      const result = await stub.reply(question_id, answer, "api");
       return json(result, "error" in result ? 400 : 200);
     }
     if (b === "hangup" && req.method === "POST") return json(await stub.hangup());

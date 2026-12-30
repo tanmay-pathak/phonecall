@@ -248,6 +248,33 @@ test("an answered question reaches the voice agent", async () => {
   assert.match((await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "No" })).error, /already answered/);
 });
 
+for (const [name, via, reply] of [
+  ["the web app", "web", async (c, body) => w.browse("POST", `/app/calls/${c.id}/reply`, { cookie: await w.signIn(), body })],
+  ["the HTTP API", "api", (c, body) => c.api("POST", `/jobs/${c.id}/reply`, body)],
+  ["the CLI", "api", (c, body) => cli("reply", c.id, body.question_id, body.answer)],
+  ["MCP", "mcp", (c, body) => w.mcp("phonecall_reply", { job_id: c.id, ...body })],
+]) {
+  test(`an answer from ${name} is saved with its route, and isn't passed on as the owner's words`, async () => {
+    const c = await askingCall({ principal: "Robin" });
+    await reply(c, { question_id: "q1", answer: "Eight works" });
+    await until("the answer", () => c.answersGiven().length);
+    assert.deepEqual(c.answersGiven(), [{ question: "Is eight okay?", answer: "Eight works" }]);
+    assert.equal((await c.events()).find((e) => e.type === "answer").data.via, via);
+    assert.doesNotMatch(JSON.stringify(c.outputs()), /Robin/);
+    await c.say("Great, see you then.");
+    await c.twilio("completed");
+    await c.done();
+    assert.match(c.reportPrompt, /may come from Robin or from another assistant, so don't say that Robin thinks, said, checked or did something unless the answer says so:\n- Is eight okay\? → Eight works/);
+  });
+}
+
+test("the caller is told that an answer may not come from its owner", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  assert.match(c.instructions(), /may not come from Robin, so don't say that Robin thinks, said, checked or did something unless the answer says so/);
+  assert.doesNotMatch(JSON.stringify(c.sent.find((m) => m.type === "session.update").session), /Robin's answer/);
+});
+
 test("a question times out, and a late answer still reaches the voice agent", async () => {
   const c = await askingCall({ answer_timeout: 10 });
   await until("the timeout", async () => (await c.events()).some((e) => e.type === "input_timeout"));

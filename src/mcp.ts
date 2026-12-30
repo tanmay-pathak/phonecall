@@ -123,7 +123,7 @@ async function callTool(name: string, a: Record<string, any>, env: Env, origin: 
       return (await waitForTurn(env, a.job_id, Number(a.cursor ?? 0), timeout)) ?? { error: "unknown job" };
     }
     case "phonecall_reply":
-      return job(env, a.job_id).reply(a.question_id, String(a.answer ?? ""));
+      return job(env, a.job_id).reply(a.question_id, String(a.answer ?? ""), "mcp");
     case "phonecall_report": {
       const r = (await job(env, a.job_id).report()) as unknown as Awaited<ReturnType<CallJob["report"]>>;
       if (!r) return { error: "unknown job" };

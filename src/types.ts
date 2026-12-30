@@ -62,6 +62,9 @@ export interface Job {
   report?: Report;
 }
 
+// How an answer arrived. It doesn't show who wrote it: the CLI and any script use "api", and an assistant may pass on the owner's own words.
+export type AnswerRoute = "web" | "api" | "mcp";
+
 export interface Question {
   id: string;
   question: string;

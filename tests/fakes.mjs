@@ -348,6 +348,7 @@ async function network(req, calls, unexpected) {
     const { messages } = await req.json();
     const c = calls.find((c) => messages[0].content.includes(c.brief));
     c.summaries++;
+    c.reportPrompt = messages[0].content;
     return answer(c, "summary", () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "The pizza is ordered." }) } }] }));
   }
   unexpected.push(req.url);

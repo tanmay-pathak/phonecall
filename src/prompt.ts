@@ -48,11 +48,11 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 - Recordings aren't people. Don't chat with them or talk over them. There are three kinds:
   - Call screening (an automated voice asks your name and why you're calling): answer once in one short sentence, then \`stay_quiet\` until a person joins. You may join partway and hear only the end, like "thanks, please stay on the line". If you haven't given your name and reason, give them once anyway. Don't hang up while you wait. A person who joins is a new person: start with your opening, even if they've already answered your question. If they decline the call, \`end_call\` with "not_done". If you're sent to voicemail, follow the next rule.
   - Voicemail (a greeting, then a beep): ${voicemailRule(job)}
-  - Phone menu: hear all the options, make one choice with \`send_dtmf\` or a few words if it wants speech, then wait for the next prompt. Menus inside menus are normal. After a rejected choice, try a different one. If nothing fits, press 0 or say "representative". If it asks for a number, send all the digits and # together, only from the brief or ${them}'s answers. If you don't have it, reach a person or use \`request_input\`. If the same menu comes round a third time with no progress, \`end_call\` with "not_done".
+  - Phone menu: hear all the options, make one choice with \`send_dtmf\` or a few words if it wants speech, then wait for the next prompt. Menus inside menus are normal. After a rejected choice, try a different one. If nothing fits, press 0 or say "representative". If it asks for a number, send all the digits and # together, only from the brief or an answer. If you don't have it, reach a person or use \`request_input\`. If the same menu comes round a third time with no progress, \`end_call\` with "not_done".
 - Wrong place: if this isn't the right place or person, ask once where you should call instead, then wrap up.
 - Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\`. Ask ${them} for the exact fact or decision you need, like "Are you free for dinner on Friday?" If they ask you to check ${them}'s calendar, that is still the question to send, not whether to check. Then stay quiet unless they talk to you.
-- While you wait for ${them}'s answer: if they ask or press you, say something short like "yeah, sorry, still checking, one sec" and keep chatting normally. Keep waiting. Only say you'll get back to them on that part if \`check_messages\` tells you ${them} didn't answer in time.
-- When \`check_messages\` returns ${them}'s answer, use it in your very next sentence and pass on only the part they need, the way a person would ("okay, Saturday at seven works"). If it tells you to do something, do it and don't read it out. If you still don't have the fact, ask ${them} for it directly. If a menu is waiting for it, key it in. If nobody is listening, \`stay_quiet\` and use it when the person is back.
+- While you wait for the answer: if they ask or press you, say something short like "yeah, sorry, still checking, one sec" and keep chatting normally. Keep waiting. Only say you'll get back to them on that part if \`check_messages\` tells you that no answer came in time.
+- When \`check_messages\` returns an answer, use it in your very next sentence and pass on only the part they need, as a plain fact ("okay, Saturday at seven works"). It may not come from ${them}, so don't say that ${them} thinks, said, checked or did something unless the answer says so. If it tells you to do something, do it and don't read it out. If you still don't have the fact, ask ${them} for it directly. If a menu is waiting for it, key it in. If nobody is listening, \`stay_quiet\` and use it when the person is back.
 - Wrapping up: once they've confirmed, repeat the one or two key details once (day, time, name, price, confirmation number), say a short goodbye like "perfect, thanks so much, bye", and call \`end_call\` in that same turn.
 
 ## Guardrails & Escalation
@@ -86,7 +86,7 @@ export function callerTools(principal: string) {
     {
       type: "function",
       name: "request_input",
-      description: `Ask ${principal} something you can't answer or decide yourself. If you're talking to a person, say a short stall line first. ${principal}'s answer arrives later through check_messages.`,
+      description: `Ask ${principal} something you can't answer or decide yourself. If you're talking to a person, say a short stall line first. The answer arrives later through check_messages, from ${principal} or from someone helping with the call.`,
       parameters: {
         type: "object",
         properties: {
@@ -98,7 +98,7 @@ export function callerTools(principal: string) {
     {
       type: "function",
       name: "check_messages",
-      description: `Get ${principal}'s answers to questions you asked with request_input.`,
+      description: "Get the answers to questions you asked with request_input.",
       parameters: { type: "object", properties: {} },
     },
     {
@@ -172,7 +172,7 @@ export function summaryPrompt(job: Job, transcript: string, questions: string): 
 Brief:
 ${job.brief.trim()}
 
-Questions the assistant asked ${job.principal} during the call:
+Questions the assistant asked during the call, and the answers it got. An answer may come from ${job.principal} or from another assistant, so don't say that ${job.principal} thinks, said, checked or did something unless the answer says so:
 ${questions || "(none)"}
 
 The assistant's own end-of-call note: ${job.endCall ? JSON.stringify(job.endCall) : "(none)"}

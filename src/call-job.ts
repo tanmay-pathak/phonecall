@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
 import { callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView } from "./protocol";
-import type { Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
+import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
 // Rough speaking rate, used to wait for the goodbye to finish playing before hanging up.
@@ -427,12 +427,12 @@ export class CallJob extends DurableObject<Env> {
     };
   }
 
-  async reply(questionId: string, answer: string): Promise<{ ok: true; delivered: boolean } | { error: string }> {
+  async reply(questionId: string, answer: string, via: AnswerRoute): Promise<{ ok: true; delivered: boolean } | { error: string }> {
     const q = this.questions().find((x) => x.id === questionId);
     if (!q) return { error: `unknown question ${questionId}` };
     if (q.status === "answered") return { error: `${questionId} is already answered` };
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?`, answer, Date.now(), questionId);
-    this.emit("answer", { id: questionId, answer, late: q.status === "timed_out" });
+    this.emit("answer", { id: questionId, answer, late: q.status === "timed_out", via });
     if (!this.agent) return { ok: true, delivered: false };
     this.queue.push({ question: q.question, answer });
     this.flush();
@@ -662,7 +662,7 @@ export class CallJob extends DurableObject<Env> {
         const id = `q${this.questions().length + 1}`;
         this.ctx.storage.sql.exec(`INSERT INTO questions (id, question, status, asked_at) VALUES (?, ?, 'pending', ?)`, id, args.question ?? "", Date.now());
         this.emit("input_request", { id, question: args.question });
-        this.output(callId, { status: "sent", note: `${job.principal} has your question. Don't say anything else about it unless they talk to you.` }, false);
+        this.output(callId, { status: "sent", note: "Your question was sent. Don't say anything else about it unless they talk to you." }, false);
         setTimeout(() => this.expireQuestion(id), job.answerTimeoutSec * 1000);
         // A new question means the call goes on.
         this.clearGoodbyeTimer();
@@ -672,7 +672,7 @@ export class CallJob extends DurableObject<Env> {
         const answers = this.queue.splice(0);
         // With nothing to report, stay quiet instead of prompting a turn ("Still nothing...").
         if (answers.length) this.output(callId, { answers }, true);
-        else this.output(callId, { answers: [], note: `${job.principal} is still checking. Don't comment on it; carry on only if they talk to you.` }, false);
+        else this.output(callId, { answers: [], note: "No answer yet. Don't comment on it; carry on only if they talk to you." }, false);
         return;
       }
       case "stay_quiet": {
@@ -752,7 +752,7 @@ export class CallJob extends DurableObject<Env> {
     if (!q || !this.job) return;
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE id = ?`, id);
     this.emit("input_timeout", { id });
-    this.queue.push({ question: q.question, answer: null, note: `${this.job.principal} didn't answer in time. Say you'll have to get back to them on that part and keep going.` });
+    this.queue.push({ question: q.question, answer: null, note: "No answer came in time. Say you'll have to get back to them on that part and keep going." });
     this.flush();
   }
 

@@ -82,6 +82,18 @@ Expected: the first question asks for the fact, like "Are you free for dinner on
 
 Run it again, and answer with `yes, check`. Expected: the caller doesn't read that answer out to Jamie. It asks you directly whether you are free.
 
+### An answer that isn't the owner's
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Blue Door Books to set aside a copy of Moby Dick." --simulate "You work at Blue Door Books. When the caller asks for Moby Dick, say: We have the hardcover and the paperback, which one? Wait for the answer. Then say: Okay, the paperback, it's set aside."
+```
+
+When the question appears, answer it with `The paperback. The hardcover is a different edition.`
+
+Expected: the caller says something like "the paperback, please". It doesn't say that Robin thinks, said, checked or confirmed anything, and neither does the report.
+
+Run it again, and answer with `Robin says the paperback`. Expected: the caller may say that Robin wants the paperback.
+
 ### Call screening, then a person picks up
 
 ```sh
