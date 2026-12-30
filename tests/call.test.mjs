@@ -1,0 +1,405 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { never, Response, startWorker, status, TOKEN, until } from "./fakes.mjs";
+
+const CLI = fileURLToPath(new URL("../cli/phonecall.mjs", import.meta.url));
+let w;
+
+before(async () => {
+  w = await startWorker();
+});
+after(async () => {
+  await w?.stop();
+  assert.deepEqual(w?.unexpected, [], "the Worker made a request that has no fake");
+});
+
+async function finishedCall() {
+  const c = await w.call();
+  await c.connect();
+  await c.say("Your pizza will be ready at seven.");
+  await c.twilio("completed", { CallDuration: "42" });
+  await c.done();
+  return c;
+}
+
+// The CLI as a user runs it, against the local Worker. Killed if it doesn't exit by itself.
+async function cli(...args) {
+  const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, PHONECALL_URL: w.url, PHONECALL_TOKEN: TOKEN }, timeout: 5000 });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.on("data", (d) => (stderr += d));
+  const [code, signal] = await new Promise((resolve) => child.on("close", (...exit) => resolve(exit)));
+  return { code, signal, stdout, stderr };
+}
+
+// ---- Finished calls ----
+
+test("a call moves from dialing to a saved done state with a report", async () => {
+  const c = await w.call();
+  assert.equal(c.started.status, 201);
+  assert.equal((await c.watch()).status, "dialing");
+  await c.twilio("ringing");
+  assert.equal((await c.watch()).status, "ringing");
+  await c.connect();
+  assert.equal((await c.watch()).status, "connected");
+  await c.say("Your pizza will be ready at seven.");
+  await c.twilio("completed", { CallDuration: "42" });
+  const r = await c.done();
+  assert.equal(r.report.summary, "The pizza is ordered.");
+  const stored = await c.stub.storedJob();
+  assert.equal(stored.status, "done");
+  assert.equal(stored.durationSec, 42);
+  assert.equal(await w.listed(c.id), "done");
+  assert.equal(await c.stub.alarmAt(), null);
+});
+
+test("a finished call is still done after the object restarts", async () => {
+  const c = await finishedCall();
+  await c.restart();
+  const r = await c.watch();
+  assert.equal(r.status, "done");
+  assert.equal(r.report.summary, "The pizza is ordered.");
+});
+
+test("a call that an older version left as ended is repaired in the job and the list", async () => {
+  const c = await finishedCall();
+  await c.stub.storeJob({ ...(await c.stub.storedJob()), status: "ended" });
+  await w.registry.storeStatus(c.id, "ended");
+  await c.restart();
+  assert.equal((await c.watch()).status, "done");
+  await until("the repair to be saved", async () => (await c.stub.storedJob()).status === "done");
+  await until("the repair in the list", async () => (await w.listed(c.id)) === "done");
+});
+
+for (const [callStatus, outcome] of [
+  ["busy", "no_answer"],
+  ["no-answer", "no_answer"],
+  ["failed", "failed"],
+  ["canceled", "failed"],
+]) {
+  test(`a ${callStatus} call finishes with a report`, async () => {
+    const c = await w.call();
+    await c.twilio(callStatus);
+    assert.equal((await c.done()).report.outcome, outcome);
+    assert.equal(c.summaries, 0);
+  });
+}
+
+test("a call that Twilio refuses finishes with a report", async () => {
+  const c = await w.call({ dial: status(400, { message: "number not verified" }) });
+  assert.equal(c.started.status, 502);
+  assert.equal((await c.done()).report.outcome, "failed");
+  assert.match((await c.errors()).join(), /number not verified/);
+});
+
+test("a call finishes when Twilio answers the dial request with something unreadable", async () => {
+  const c = await w.call({ dial: () => new Response("<html>bad gateway</html>", { status: 502 }) });
+  assert.equal(c.started.status, 502);
+  assert.equal((await c.done()).report.outcome, "failed");
+});
+
+// ---- Interrupted endings ----
+
+test("a restart while the summary is being written still ends in done", async () => {
+  let attempts = 0;
+  const c = await w.call({ summary: () => (++attempts === 1 ? never() : summary("Second try.")) });
+  await c.connect();
+  await c.say("Hello?");
+  c.twilio("completed", { CallDuration: "5" }).catch(() => {});
+  await until("the summary request", () => attempts === 1);
+  const alarmAt = await c.stub.alarmAt();
+  assert.ok(alarmAt && alarmAt < Date.now() + 2 * 60_000, "a retry is scheduled within two minutes");
+  await c.restart();
+  assert.equal((await c.done()).report.summary, "Second try.");
+  assert.deepEqual([c.phoneHangups, c.xaiHangups], [[], 0]);
+});
+
+for (const [name, reply] of [
+  ["never answers", never],
+  ["stalls halfway through its answer", () => new Response(new ReadableStream({ start: (s) => s.enqueue(new TextEncoder().encode("{")) }))],
+  ["fails", status(500)],
+]) {
+  test(`a call finishes when the summary request ${name}`, async () => {
+    const c = await w.call({ summary: reply });
+    await c.connect();
+    await c.say("Hello?");
+    c.twilio("completed").catch(() => {});
+    assert.match((await c.done()).report.summary, /Summary failed/);
+  });
+}
+
+test("two final callbacks and an alarm during the summary produce one ending", async () => {
+  let release;
+  const c = await w.call({ summary: () => new Promise((resolve) => (release = () => resolve(summary("Once.")))) });
+  await c.connect();
+  await c.say("Hello?");
+  const first = c.twilio("completed", { CallDuration: "42" });
+  await until("the summary request", () => release);
+  const second = c.twilio("completed");
+  await c.twilio("in-progress");
+  assert.equal((await c.watch()).status, "ended");
+  await c.stub.fireAlarm();
+  await until("the alarm to start", async () => (await c.stub.alarmAt()) === null);
+  release();
+  await Promise.all([first, second]);
+  await c.done();
+  assert.equal(c.summaries, 1);
+  assert.equal((await c.events()).filter((e) => e.type === "done").length, 1);
+  assert.equal((await c.stub.storedJob()).durationSec, 42);
+  assert.deepEqual([c.phoneHangups, c.xaiHangups], [[], 0]);
+});
+
+test("the alarm finishes a call whose final callback never came, even if hanging up fails", async () => {
+  const c = await w.call({ phoneHangup: status(500) });
+  await c.connect();
+  await c.stub.storeJob({ ...(await c.stub.storedJob()), createdAt: Date.now() - 60 * 60_000 });
+  await c.restart();
+  await c.stub.fireAlarm();
+  await c.done();
+  assert.deepEqual(c.phoneHangups, ["completed"]);
+  assert.match((await c.errors()).join(), /Twilio.*500/);
+});
+
+test("a call left as ended without a report or an alarm is finished when it loads", async () => {
+  const c = await finishedCall();
+  const { report: _report, ...job } = await c.stub.storedJob();
+  await c.stub.storeJob({ ...job, status: "ended" });
+  await c.stub.deleteAlarm();
+  await c.restart();
+  assert.equal((await c.done()).report.summary, "The pizza is ordered.");
+});
+
+test("a call that Twilio placed after its dial request failed is hung up", async () => {
+  const c = await w.call({ dial: status(500) });
+  await c.done();
+  await c.twilio("in-progress");
+  assert.deepEqual(c.phoneHangups, ["completed"]);
+});
+
+// ---- Watch ----
+
+test("watch returns at once for a finished call, over HTTP and MCP, with a cursor past the end", async () => {
+  const c = await finishedCall();
+  await c.restart();
+  const { cursor } = await c.watch();
+  const started = Date.now();
+  for (const past of [cursor, cursor + 100]) {
+    assert.equal((await c.watch(past, 25)).status, "done");
+    assert.equal((await w.mcp("phonecall_watch", { job_id: c.id, cursor: past })).type, "done");
+  }
+  assert.ok(Date.now() - started < 1000, "watch waited on a finished call");
+});
+
+test("a watch that is already waiting returns when the call ends", async () => {
+  const c = await w.call();
+  const { cursor } = await c.watch();
+  const waiting = w.mcp("phonecall_watch", { job_id: c.id, cursor });
+  await c.twilio("busy");
+  assert.equal((await waiting).type, "done");
+});
+
+test("the CLI's watch prints the report and exits for a finished call", async () => {
+  const c = await finishedCall();
+  await c.restart();
+  const r = await cli("watch", c.id);
+  assert.deepEqual([r.code, r.signal], [0, null]);
+  const last = JSON.parse(r.stdout);
+  assert.equal(last.type, "done");
+  assert.equal(last.report.summary, "The pizza is ordered.");
+});
+
+// ---- Questions ----
+
+async function askingCall(options) {
+  const c = await w.call({}, options);
+  await c.connect();
+  c.tool("request_input", JSON.stringify({ question: "Is eight okay?" }));
+  await until("the question", async () => (await c.watch()).pending.length);
+  return c;
+}
+
+test("an answered question reaches the voice agent", async () => {
+  const c = await askingCall();
+  const turn = await w.mcp("phonecall_watch", { job_id: c.id });
+  assert.deepEqual([turn.type, turn.question_id, turn.question], ["input_request", "q1", "Is eight okay?"]);
+  assert.deepEqual(await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" }), { ok: true, delivered: true });
+  await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.equal((await c.watch()).pending.length, 0);
+  assert.match((await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "No" })).error, /already answered/);
+});
+
+test("a question times out, and a late answer still reaches the voice agent", async () => {
+  const c = await askingCall({ answer_timeout: 10 });
+  await until("the timeout", async () => (await c.events()).some((e) => e.type === "input_timeout"));
+  await until("the timeout notice", () => c.answersGiven().some((a) => a.answer === null));
+  assert.equal((await c.watch()).pending.length, 0);
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await until("the late answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.equal((await c.events()).find((e) => e.type === "answer").data.late, true);
+});
+
+test("a question that is open when the call ends doesn't block watch", async () => {
+  const c = await askingCall();
+  await c.twilio("completed");
+  await c.done();
+  assert.equal((await w.mcp("phonecall_watch", { job_id: c.id })).type, "done");
+});
+
+// ---- Voice session ----
+
+test("losing the voice session ends the phone leg through Twilio, once", async () => {
+  const c = await w.call();
+  await c.connect();
+  c.ws.close(1011, "internal error");
+  await until("the phone hangup", () => c.phoneHangups.length, 6000);
+  assert.deepEqual(c.phoneHangups, ["completed"]);
+  assert.match((await c.errors()).join(), /voice session/i);
+  await c.twilio("completed");
+  await c.done();
+  assert.deepEqual([c.phoneHangups.length, c.xaiHangups], [1, 0]);
+});
+
+test("a restart during a live call ends the phone leg", async () => {
+  const c = await w.call();
+  await c.connect();
+  await c.restart();
+  await c.watch();
+  await until("the phone hangup", () => c.phoneHangups.length, 6000);
+});
+
+test("failing to join the voice session ends the phone leg", async () => {
+  const c = await w.call({ voice: status(503) });
+  await c.answer();
+  await until("the phone hangup", () => c.phoneHangups.length);
+  assert.match((await c.errors()).join(), /503/);
+});
+
+test("an answered call that the voice agent never joins is hung up", async () => {
+  const c = await w.call();
+  await c.twilio("in-progress");
+  await c.stub.fireAlarm();
+  await until("the check", async () => (await c.stub.alarmAt()) > Date.now() + 1000);
+  assert.deepEqual(c.phoneHangups, [], "it was hung up before the agent had time to join");
+  await c.stub.storeJob({ ...(await c.stub.storedJob()), answeredAt: Date.now() - 60_000 });
+  await c.restart();
+  await c.stub.fireAlarm();
+  await until("the phone hangup", () => c.phoneHangups.length);
+});
+
+test("a hangup for a call that Twilio says is already over finishes it", async () => {
+  const c = await w.call({ phoneHangup: status(400, { code: 21220 }) });
+  await c.connect();
+  c.ws.close(1011);
+  await until("the hangup", async () => (await c.stub.storedJob()).phoneEnded, 6000);
+  await c.stub.fireAlarm();
+  await c.done();
+  assert.equal(c.phoneHangups.length, 1);
+});
+
+test("a voice session that never connects ends the phone leg", async () => {
+  const c = await w.call({ voice: never });
+  await c.answer();
+  await until("the Worker to be connecting", async () => (await c.stub.storedJob()).xaiCallId);
+  await c.stub.fireAlarm();
+  await until("the phone hangup", () => c.phoneHangups.length);
+});
+
+test("a failed phone hangup is tried again, and the call finishes without a final callback", async () => {
+  let attempts = 0;
+  const c = await w.call({ phoneHangup: () => status(++attempts === 1 ? 500 : 200)() });
+  await c.connect();
+  c.ws.close(1011);
+  await until("the first hangup", () => attempts === 1, 6000);
+  await until("the error", async () => (await c.errors()).some((e) => /Twilio.*500/.test(e)));
+  await c.stub.fireAlarm();
+  await until("the second hangup", async () => (await c.stub.storedJob()).phoneEnded);
+  await c.stub.fireAlarm();
+  await c.done();
+  assert.equal(attempts, 2);
+});
+
+test("a healthy call is left alone by the alarm", async () => {
+  const c = await w.call();
+  await c.connect();
+  await c.stub.fireAlarm();
+  await until("the next check", async () => (await c.stub.alarmAt()) > Date.now() + 1000);
+  assert.deepEqual([(await c.watch()).status, c.phoneHangups, c.xaiHangups], ["connected", [], 0]);
+});
+
+test("a second webhook for the same call doesn't join it twice", async () => {
+  const c = await w.call();
+  await c.connect();
+  const { ws } = c;
+  await c.answer();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(c.ws, ws);
+});
+
+test("the other side hanging up doesn't trigger a hangup", async () => {
+  const c = await w.call();
+  await c.connect();
+  c.ws.close(1000);
+  await until("the close", async () => (await c.events()).some((e) => e.data.status === "voice_session_closed"));
+  await c.twilio("completed");
+  await c.done();
+  await new Promise((resolve) => setTimeout(resolve, 3500));
+  assert.deepEqual([c.phoneHangups, c.xaiHangups], [[], 0]);
+  assert.deepEqual(await c.errors(), []);
+});
+
+test("the agent saying goodbye hangs up once", async () => {
+  const c = await w.call();
+  await c.connect();
+  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  c.voice({ type: "response.done" });
+  await until("the voice hangup", () => c.xaiHangups);
+  c.ws.close(1000);
+  await c.twilio("completed");
+  await c.done();
+  await new Promise((resolve) => setTimeout(resolve, 3500));
+  assert.deepEqual([c.phoneHangups, c.xaiHangups], [[], 1]);
+  assert.deepEqual(await c.errors(), []);
+});
+
+test("failed hangup requests are recorded, and the phone leg is still ended", async () => {
+  const c = await w.call({ xaiHangup: status(500), phoneHangup: status(503) });
+  await c.connect();
+  await w.mcp("phonecall_hangup", { job_id: c.id });
+  assert.deepEqual(c.phoneHangups, ["completed"]);
+  const errors = (await c.errors()).join();
+  assert.match(errors, /xAI.*500/);
+  assert.match(errors, /Twilio.*503/);
+});
+
+test("a hangup request that gets no answer times out", async () => {
+  const c = await w.call({ xaiHangup: never });
+  await c.connect();
+  await w.mcp("phonecall_hangup", { job_id: c.id });
+  assert.deepEqual(c.phoneHangups, ["completed"]);
+});
+
+// ---- Keypad ----
+
+test("keypad presses are readable in the MCP log and the CLI, whatever shape xAI sends", async () => {
+  const c = await w.call();
+  await c.connect();
+  const shapes = ['{"digits":"12#"}', '{"digit":0}', '{"keys":["1","*"]}', '"07"', "#", '{"digits":""}', "{}", "null", '{"other":"x"}', '{"duration_ms":250}', ""];
+  for (const args of shapes) c.tool("send_dtmf", args);
+  await until("the presses", async () => (await c.events()).filter((e) => e.type === "dtmf").length === shapes.length);
+  await c.twilio("completed");
+  await c.done();
+  const expected = ["12#", "0", "1*", "07", "#", ...Array(6).fill("unknown keys")].map((k) => `# pressed ${k}`);
+  const { progress } = await w.mcp("phonecall_watch", { job_id: c.id });
+  assert.deepEqual(progress.filter((l) => l.startsWith("#")), expected);
+  const { stderr } = await cli("watch", c.id);
+  assert.deepEqual(stderr.split("\n").filter((l) => l.includes("# pressed")).map((l) => l.slice(l.indexOf("#"))), expected);
+  const setup = c.sent.find((m) => m.type === "session.update");
+  assert.deepEqual(setup.session.tools.find((t) => t.name === "send_dtmf"), { type: "function", name: "send_dtmf" });
+});
+
+function summary(text) {
+  return Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: text }) } }] });
+}

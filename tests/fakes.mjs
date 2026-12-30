@@ -1,0 +1,235 @@
+// Runs the real Worker and Durable Objects in local workerd. Twilio and xAI are faked where the
+// Worker's fetches leave the runtime, so nothing here can reach the network or place a call.
+import { spawnSync } from "node:child_process";
+import { createHmac, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { convertV4MiniflareOptions, Miniflare, Response, WebSocketPair } from "miniflare";
+
+export { Response };
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const ORIGIN = "https://phonecall.test";
+export const TOKEN = "test-token";
+const SECRETS = {
+  PHONECALL_TOKEN: TOKEN,
+  XAI_API_KEY: "test-xai-key",
+  XAI_WEBHOOK_SECRET: "test-webhook-secret",
+  SIP_USERNAME: "test-sip-user",
+  SIP_PASSWORD: "test-sip-password",
+  TWILIO_ACCOUNT_SID: "test-account",
+  TWILIO_AUTH_TOKEN: "test-twilio-token",
+  TWILIO_PHONE_NUMBER: "+14155550100",
+  PRINCIPAL_NAME: "Robin",
+};
+
+// Fake answers, for the `fakes` argument of `call()`.
+export const never = () => new Promise(() => {});
+export const status = (code, body = {}) => () => Response.json(body, { status: code });
+
+// Polls until `check` returns something truthy, and fails instead of hanging.
+export async function until(what, check, ms = 5000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+    await sleep(20);
+  }
+}
+
+export async function startWorker() {
+  const outdir = `${ROOT}.wrangler/test`;
+  const build = spawnSync("npx", ["wrangler", "deploy", "tests/worker.ts", "--dry-run", "--outdir", outdir], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+  });
+  if (build.status !== 0) throw new Error(`wrangler couldn't build the test Worker:\n${build.stdout}${build.stderr}`);
+
+  const calls = [];
+  const unexpected = [];
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      name: "phonecall",
+      modules: true,
+      scriptPath: `${outdir}/worker.js`,
+      compatibilityDate: "2026-11-01",
+      bindings: SECRETS,
+      durableObjects: {
+        CALL_JOB: { className: "CallJob", useSQLite: true },
+        REGISTRY: { className: "Registry", useSQLite: true },
+      },
+      outboundService: (req) => network(req, calls, unexpected),
+    }),
+  );
+  const url = (await mf.ready).toString();
+  const jobs = await mf.getDurableObjectNamespace("CALL_JOB");
+  const registries = await mf.getDurableObjectNamespace("REGISTRY");
+
+  async function api(method, path, body) {
+    const res = await mf.dispatchFetch(ORIGIN + path, {
+      method,
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return { status: res.status, body: await res.json() };
+  }
+
+  // Starts a call. `fakes` replaces the default Twilio or xAI answers for this call only.
+  async function call(fakes = {}, options = {}) {
+    const n = calls.length + 1;
+    const c = new FakeCall({ mf, api, jobs, n, fakes });
+    calls.push(c);
+    c.started = await api("POST", "/jobs", { to: "+14155550123", brief: c.brief, ...options });
+    return c;
+  }
+
+  return {
+    url,
+    unexpected,
+    api,
+    call,
+    mcp: async (name, args) => {
+      const { body } = await api("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+      return JSON.parse(body.result.content[0].text);
+    },
+    registry: registries.get(registries.idFromName("main")),
+    listed: async (id) => (await api("GET", "/jobs?limit=100")).body.find((j) => j.id === id)?.status,
+    stop: () => mf.dispose(),
+  };
+}
+
+// One phone call as Twilio and xAI see it.
+class FakeCall {
+  constructor({ mf, api, jobs, n, fakes }) {
+    Object.assign(this, { mf, api, jobs, fakes });
+    this.brief = `Order a large pepperoni pizza (test order ${n}).`;
+    this.sid = `CA-test-${n}`;
+    this.xaiCallId = `xai-test-${n}`;
+    this.phoneHangups = [];
+    this.xaiHangups = 0;
+    this.summaries = 0;
+    this.sent = [];
+  }
+
+  // A fresh stub each time, because a restart breaks existing ones.
+  get stub() {
+    return this.jobs.get(this.jobs.idFromName(this.id));
+  }
+
+  // Twilio's status callback, signed the way Twilio signs it.
+  async twilio(callStatus, extra = {}) {
+    const url = `${ORIGIN}/twilio/status/${this.id}`;
+    const params = { CallSid: this.sid, CallStatus: callStatus, ...extra };
+    const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
+    const signature = createHmac("sha1", SECRETS.TWILIO_AUTH_TOKEN).update(data).digest("base64");
+    const res = await this.mf.dispatchFetch(url, { method: "POST", headers: { "x-twilio-signature": signature }, body: new URLSearchParams(params).toString() });
+    return res.status;
+  }
+
+  // The callee answers, and xAI tells the Worker that the SIP leg arrived.
+  async answer() {
+    await this.twilio("in-progress");
+    const body = JSON.stringify({ type: "realtime.call.incoming", data: { call_id: this.xaiCallId, sip_headers: [{ name: "X-Job-Id", value: this.id }] } });
+    const id = randomUUID();
+    const ts = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", SECRETS.XAI_WEBHOOK_SECRET).update(`${id}.${ts}.${body}`).digest("base64");
+    const res = await this.mf.dispatchFetch(`${ORIGIN}/xai/webhook`, { method: "POST", headers: { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${signature}` }, body });
+    if (res.status !== 204) throw new Error(`webhook answered ${res.status}`);
+  }
+
+  async connect() {
+    await this.answer();
+    await until("the voice session to be set up", () => this.sent.some((m) => m.type === "session.update"));
+  }
+
+  // An event from Grok to the Worker.
+  voice(event) {
+    this.ws.send(JSON.stringify(event));
+  }
+
+  async say(text) {
+    this.voice({ type: "conversation.item.added", item: { role: "user", type: "message", content: [{ type: "input_audio", transcript: text }] } });
+    await until("the transcript", async () => (await this.events()).some((e) => e.data.text === text));
+  }
+
+  tool(name, args) {
+    this.voice({ type: "response.function_call_arguments.done", name, call_id: `tool-${randomUUID()}`, arguments: args });
+  }
+
+  // Answers the Worker has handed to Grok.
+  answersGiven() {
+    return this.sent.filter((m) => m.item?.type === "function_call_output").flatMap((m) => JSON.parse(m.item.output).answers ?? []);
+  }
+
+  async watch(after = 0, timeout = 0) {
+    return (await this.api("GET", `/jobs/${this.id}/watch?after=${after}&timeout=${timeout}`)).body;
+  }
+
+  async events() {
+    return (await this.watch()).events;
+  }
+
+  async errors() {
+    return (await this.events()).filter((e) => e.type === "error").map((e) => e.data.message);
+  }
+
+  done() {
+    return until("the call to be done", async () => {
+      const r = await this.watch();
+      return r.status === "done" && r;
+    });
+  }
+
+  // Drops everything in memory, as a deploy or an eviction does. Storage survives.
+  async restart() {
+    await this.stub.restart().catch(() => {});
+  }
+}
+
+async function network(req, calls, unexpected) {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const answer = (c, name, fallback) => (c.fakes[name] ?? fallback)();
+  const bySid = calls.find((c) => path.endsWith(`/Calls/${c.sid}.json`));
+
+  if (url.hostname === "api.twilio.com" && path.endsWith("/Calls.json")) {
+    const c = calls.at(-1);
+    const params = new URLSearchParams(await req.text());
+    c.id = params.get("StatusCallback").split("/").pop();
+    return answer(c, "dial", status(201, { sid: c.sid }));
+  }
+  if (url.hostname === "api.twilio.com" && bySid) {
+    bySid.phoneHangups.push(new URLSearchParams(await req.text()).get("Status"));
+    return answer(bySid, "phoneHangup", status(200));
+  }
+  if (url.hostname === "api.x.ai" && path === "/v1/realtime") {
+    const c = calls.find((c) => c.xaiCallId === url.searchParams.get("call_id"));
+    return answer(c, "voice", () => {
+      const [client, server] = Object.values(new WebSocketPair());
+      server.accept();
+      server.addEventListener("message", (m) => {
+        const event = JSON.parse(m.data);
+        c.sent.push(event);
+        if (event.type === "response.create") server.send(JSON.stringify({ type: "response.done" }));
+      });
+      c.ws = server;
+      return new Response(null, { status: 101, webSocket: client });
+    });
+  }
+  if (url.hostname === "api.x.ai" && path.endsWith("/hangup")) {
+    const c = calls.find((c) => path.includes(`/${c.xaiCallId}/`));
+    c.xaiHangups++;
+    return answer(c, "xaiHangup", status(200));
+  }
+  if (url.hostname === "api.x.ai" && path === "/v1/chat/completions") {
+    const { messages } = await req.json();
+    const c = calls.find((c) => messages[0].content.includes(c.brief));
+    c.summaries++;
+    return answer(c, "summary", () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "The pizza is ordered." }) } }] }));
+  }
+  unexpected.push(req.url);
+  return new Response("no fake for this request", { status: 501 });
+}
