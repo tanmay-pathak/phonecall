@@ -23,10 +23,10 @@ export const ANSWER_NOTE = "If an answer doesn't clearly settle its question, it
 
 export const ASKED_TWICE_NOTE = "This wasn't sent, because you've already asked it twice. Don't ask it again and don't agree to it. Say that nothing is agreed on that part yet and that you'll get back to them, and keep going.";
 
-// Used when the agent has passed on an answer and nobody has said anything since.
-export const ANSWER_CHECK = {
-  afterMs: 5_000,
-  note: "They haven't replied to what you just told them. If they may be busy with it, call stay_quiet. If something is still open, carry on with it. Otherwise wrap up now, without repeating the answer.",
+// Used when the agent spoke, didn't call stay_quiet or end_call, and nobody has said anything since.
+export const NO_REPLY_CHECK = {
+  afterMs: 6_000,
+  note: "They haven't replied to your last words. If they may be busy, or it's a recording, call stay_quiet. If you still need something from them, check once that they're there. If you've already checked, or nothing is open, wrap up now without repeating yourself.",
 };
 
 // Returned with the wait itself, so the agent has it when they speak.

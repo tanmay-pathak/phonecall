@@ -893,7 +893,8 @@ test("someone gets time to react to a last answer before the agent is asked for 
   talks(c, false);
   // xAI replies to them by itself.
   speak(c, "Yeah, any table is fine.");
-  await pause(400);
+  // Less than the wait before it is prompted for not getting a reply.
+  await pause(250);
   assert.deepEqual([c.prompts(), c.xaiHangups], [1, 0]);
   endCall(c, { goodbye: "earlier" });
   await until("the voice hangup", () => c.xaiHangups, 800);
@@ -906,11 +907,57 @@ test("a last answer that nobody responds to is followed by one prompt to wrap up
   speak(c, "Yeah, eight works.");
   await pause(150);
   assert.equal(c.prompts(), 2);
-  await until("the prompt to wrap up", () => c.prompts() === 3, 300);
-  assert.match(c.outputs().at(-1).note, /haven't replied to what you just told them/);
+  await until("the prompt to wrap up", () => c.prompts() === 3, 400);
+  assert.match(c.outputs().at(-1).note, /haven't replied to your last words/);
   speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
   await until("the voice hangup", () => c.xaiHangups, 800);
   assert.equal(c.prompts(), 3);
+});
+
+test("checking in during a long hold doesn't end the call", async () => {
+  const c = await openedCall();
+  for (let i = 0; i < 3; i++) {
+    const before = c.prompts();
+    speak(c, "Hello?");
+    await until("the prompt", () => c.prompts() > before);
+    await quiet(c, "a_person");
+  }
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+});
+
+test("a wait that the agent chose isn't cut short when its transcript ends after the tool call", async () => {
+  const c = await openedCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "Sure, take your time." });
+  await quiet(c, "a_person");
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Sure, take your time." });
+  c.voice({ type: "response.done" });
+  await pause(1000);
+  assert.equal(c.prompts(), 1);
+});
+
+test("a line that has gone silent is hung up, even if the agent never ends the call", async () => {
+  const c = await openedCall();
+  for (let i = 0; i < 8 && !c.xaiHangups; i++) {
+    const before = c.prompts();
+    speak(c, "Hello, are you there?");
+    await until("a prompt or the hangup", () => c.prompts() > before || c.xaiHangups, 3000);
+  }
+  assert.equal(c.xaiHangups || (await until("the voice hangup", () => c.xaiHangups, 3000)), 1);
+});
+
+test("an answer from the brief that nobody responds to leads to a prompt too, but not while a question is open", async () => {
+  const c = await openedCall();
+  speak(c, "No allergies.");
+  await pause(150);
+  assert.equal(c.prompts(), 1);
+  await until("the prompt to wrap up", () => c.prompts() === 2, 400);
+
+  const asking = await waitingCall();
+  speak(asking, "Sorry, still checking, one sec.");
+  await pause(600);
+  assert.equal(asking.prompts(), 1);
 });
 
 for (const [name, respond] of [

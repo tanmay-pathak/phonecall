@@ -192,7 +192,7 @@ Then run it with a person who never speaks again:
 phonecall call --watch --verbose --for Robin --brief "Confirm Robin's table at Corner Kitchen for Friday at seven, for two people. There are no allergies." --simulate "You work at Corner Kitchen. Confirm the table. When the caller reads the details back, say: Yes. And any allergies? After the caller answers, call stay_quiet without seconds, and never speak again."
 ```
 
-Expected: after about 5 seconds of silence, the caller says one thank-you and goodbye, or it has already said goodbye with its answer. It hangs up within about 10 seconds of its last words.
+Expected: after about 6 seconds of silence, the caller says one thank-you and goodbye, or it has already said goodbye with its answer. It hangs up about 4 seconds after its last words. If it says goodbye again after it has already said it, the check fails.
 
 ### Two points and an unsure reply
 
