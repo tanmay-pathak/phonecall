@@ -26,7 +26,7 @@ const TOOLS = [
           description: "On voicemail, hang up or leave a message worded from the brief. By default the caller hangs up unless the brief asks for a message.",
         },
         voicemail_message: { type: "string", description: "Leave exactly this message on voicemail, up to 1000 characters. Implies voicemail: message." },
-        listen: { type: "boolean", description: "Whether the owner can listen to the call live in the web app. Set false to keep its audio out of the Worker (default: the server's LISTEN setting, normally on)." },
+        listen: { type: "boolean", description: "Whether the owner can listen to the call live in the web app. Set both this and record to false to keep its audio out of the Worker (default: the server's LISTEN setting, normally on)." },
         record: { type: "boolean", description: "Whether to record the call's audio, so the owner can play it back in the web app. By default only simulated calls and Canadian numbers are recorded, not US or toll-free numbers. Recording laws vary, and many places need everyone's consent. The caller doesn't announce it, but says so if asked, and stops if someone objects." },
         simulate: { type: "string", description: "Test only: persona for a second AI that plays the other side: a person, or a recording such as a phone menu, call screening or voicemail. Nobody is dialed." },
       },

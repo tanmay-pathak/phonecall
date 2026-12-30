@@ -353,6 +353,23 @@ test("only a long time without any audio counts as missing", async () => {
   }
 });
 
+test("audio that ends long before the call is missing, unless Twilio stopped the stream", async () => {
+  for (const stopped of [false, true]) {
+    const { c, stream } = await recorded();
+    // The last packet is the one that stores the first windows, so none arrives after the wait.
+    talk(stream, 0, 5020);
+    await until("stored audio", async () => (await c.stub.recordingRows()).length === 2);
+    if (stopped) {
+      stream.send({ event: "stop" });
+      await until("the stream to close", () => stream.closed !== null);
+    }
+    await c.stub.ageLastAudio();
+    await c.twilio("completed");
+    await c.done();
+    assert.equal((await view(c)).incomplete, !stopped, `stopped: ${stopped}`);
+  }
+});
+
 test("a restart before the stream joins loses nothing", async () => {
   const c = await w.call({}, { listen: false, record: true });
   await c.restart();

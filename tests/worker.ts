@@ -47,6 +47,12 @@ export class CallJob extends RealCallJob {
     this.ctx.storage.sql.exec(`ALTER TABLE recording_away RENAME TO recording`);
   }
 
+  // As if the last audio had arrived 11 seconds ago.
+  ageLastAudio() {
+    const recorder = this.recorder as unknown as { lastAudioAt: number | null };
+    if (recorder.lastAudioAt !== null) recorder.lastAudioAt -= 11_000;
+  }
+
   // As if the 30 days had passed. Restart the object to load it.
   expireRecording() {
     const { kv } = this.ctx.storage;

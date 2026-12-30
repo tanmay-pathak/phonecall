@@ -124,7 +124,7 @@ After a recorded call ends, its page has a player. You can play both sides, move
 - For one call, use `--record` or `--no-record`, or `record: true` or `record: false` over MCP and HTTP. This always wins over the default.
 - To record only the calls that ask for it, run `npx wrangler secret put RECORD` and enter `off`. Any value other than `on` does the same.
 
-**Check the law before you record.** This isn't legal advice. Recording rules depend on where each person is, and an area code doesn't prove where someone is: a person with a Canadian number can answer in a US state that needs everyone's consent. Privacy laws can add rules, above all for a business.
+**Check the law before you record.** This isn't legal advice. Recording rules depend on where each person is, and an area code doesn't prove where someone is: a person with a Canadian number can answer in a US state that needs everyone's consent. Privacy laws can add rules, above all for a business. The Canadian default assumes that the caller counts as part of the call. The caller is an AI and you aren't on the line, so check that this holds for you.
 
 The caller doesn't announce that a call is recorded. If your call needs an announcement, ask for it in the brief. The prompt tells the caller to check and answer truthfully when someone asks. If someone objects, it is told to stop the recording for good and delete its audio, and the call goes on. The written transcript is kept either way.
 

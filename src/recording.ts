@@ -126,6 +126,8 @@ export class Recorder {
   streamStopped(asPlanned: boolean) {
     if (!this.on) return;
     if (!asPlanned) this.markIncomplete();
+    // Twilio's report that the call ended can come much later, and no audio is missing in between.
+    this.lastAudioAt = null;
     this.flush();
   }
 
@@ -208,7 +210,7 @@ export class Recorder {
       // Deleted while it plays. Going on would play silence as if that were the call.
       if (this.state.state !== "saved") throw new Error("the recording was deleted");
       return this.storage.sql
-        .exec<{ audio: ArrayBuffer }>(`SELECT audio FROM recording WHERE window = ?`, index)
+        .exec<{ audio: ArrayBuffer }>(`SELECT audio FROM recording WHERE track IN (0, 1) AND window = ?`, index)
         .toArray()
         .map((r) => new Uint8Array(r.audio));
     });
