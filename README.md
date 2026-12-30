@@ -11,7 +11,7 @@ You need:
 - a Cloudflare account
 - an [xAI API key](https://console.x.ai)
 - a Twilio account with a voice number (trial accounts can only call verified numbers)
-- Node 20 or later
+- Node 22.19 or later
 
 ```sh
 git clone https://github.com/anomalyco/phonecall && cd phonecall
@@ -133,6 +133,10 @@ Anything outside the brief turns into a question for you. The caller never makes
 You can also set `AGENT_NAME`, `VOICE` and `SUMMARY_MODEL` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`).
 
 Running `npm run setup` again replaces the xAI registration and SIP credentials. It makes a new API token unless `PHONECALL_TOKEN` is set in your environment. Run `npm run setup -- --no-sim` to skip the simulator number.
+
+## Development
+
+`npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls.
 
 ## Good to know
 
