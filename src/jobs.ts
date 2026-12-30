@@ -77,6 +77,8 @@ export function describe(e: JobEvent): string | null {
       return `↳ ${d.id}: ${d.answer}${d.late ? " (late)" : ""}`;
     case "input_timeout":
       return `! ${d.id} timed out without an answer`;
+    case "dtmf":
+      return `# pressed ${d.pressed ?? "unknown keys"}`;
     case "end_call":
       return `· agent hung up: ${d.outcome}`;
     case "error":

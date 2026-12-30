@@ -76,7 +76,7 @@ function describe(e) {
     case "input_timeout":
       return `! ${d.id} timed out without an answer`;
     case "dtmf":
-      return `# pressed ${JSON.stringify(d)}`;
+      return `# pressed ${d.pressed ?? "unknown keys"}`;
     case "end_call":
       return `· agent hung up: ${d.outcome}${d.notes ? ` (${d.notes})` : ""}`;
     case "error":

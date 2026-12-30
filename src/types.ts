@@ -43,6 +43,9 @@ export interface Job {
   simCallId?: string;
   answeredAt?: number;
   endedAt?: number;
+  endReason?: string;
+  // Twilio accepted our hangup, so the call is over even if its final callback never comes.
+  phoneEnded?: boolean;
   durationSec?: number;
   endCall?: { outcome: string; notes?: string };
   report?: Report;
