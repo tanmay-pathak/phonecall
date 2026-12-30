@@ -24,7 +24,7 @@ call options
   --answer-timeout <sec>   how long the caller waits for a reply to a question (default 60)
   --voicemail <action>     hangup, or message to leave one (default: hangup, unless the brief asks for a message)
   --voicemail-message <text>  leave exactly this message on voicemail
-  --simulate <persona>     test call: a second AI plays the person you're calling; nobody is dialed
+  --simulate <persona>     test call: a second AI plays a person or a recording; nobody is dialed
   --watch                  start watching right away
 
 watch prints live progress to stderr and exits with one JSON line on stdout:

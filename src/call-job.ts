@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { callerInstructions, callerTools, QUIET_CHECKS, simulatedCalleeInstructions, summaryPrompt } from "./prompt";
+import { callerInstructions, callerTools, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
@@ -38,6 +38,19 @@ const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const isObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 const send = (ws: WebSocket | null, msg: unknown) => ws?.send(JSON.stringify(msg));
 
+const toolOutput = (callId: string, result: unknown) => ({
+  type: "conversation.item.create",
+  item: { type: "function_call_output", call_id: callId, output: JSON.stringify(result) },
+});
+
+function parseArgs(json: string): { parsed: unknown; args: Record<string, any> } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json || "{}");
+  } catch {}
+  return { parsed, args: isObject(parsed) ? parsed : {} };
+}
+
 const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 // xAI doesn't document the arguments of its send_dtmf tool, so accept any likely field. Null means unknown.
@@ -66,6 +79,8 @@ export class CallJob extends DurableObject<Env> {
   simJoining = false;
   openerTimer: ReturnType<typeof setTimeout> | null = null;
   quietTimer: ReturnType<typeof setTimeout> | null = null;
+  simTimer: ReturnType<typeof setTimeout> | null = null;
+  simAudioEndsAt = 0;
   queue: Answer[] = [];
   // Everything heard since the last keypress. Menu steps can share an ending, like "press 1 to confirm".
   unansweredPrompt = "";
@@ -390,14 +405,42 @@ export class CallJob extends DurableObject<Env> {
 
   // The transcript records what our agent heard, so a simulated call exercises the same path as a real one.
   private setupSim(ws: WebSocket) {
+    ws.addEventListener("message", (m) => {
+      if (typeof m.data === "string") this.onSimEvent(JSON.parse(m.data));
+    });
     ws.addEventListener("close", () => {
       this.sim = null;
     });
     send(ws, {
       type: "session.update",
-      session: { instructions: simulatedCalleeInstructions(this.job!.simulate!), voice: "rex", turn_detection: { type: "server_vad" } },
+      session: {
+        instructions: simulatedCalleeInstructions(this.job!.simulate!),
+        voice: "rex",
+        turn_detection: { type: "server_vad" },
+        tools: simulatedCalleeTools,
+      },
     });
     send(ws, { type: "response.create" });
+  }
+
+  private onSimEvent(e: any) {
+    if (this.over) return;
+    if (e.type === "response.created") this.clearSimTimer();
+    else if (e.type === "response.output_audio_transcript.done") this.simAudioEndsAt = Date.now() + (e.transcript?.length ?? 0) * MS_PER_CHAR;
+    else if (e.type === "response.function_call_arguments.done" && e.name === "stay_quiet") {
+      const { args } = parseArgs(e.arguments);
+      this.clearSimTimer();
+      send(this.sim, toolOutput(e.call_id, { ok: true }));
+      const seconds = Math.min(Number(args.seconds), 60);
+      if (!(seconds > 0)) return;
+      const wait = Math.max(this.simAudioEndsAt - Date.now(), 0) + seconds * 1000;
+      this.simTimer = setTimeout(() => send(this.sim, { type: "response.create" }), wait);
+    }
+  }
+
+  private clearSimTimer() {
+    if (this.simTimer) clearTimeout(this.simTimer);
+    this.simTimer = null;
   }
 
   private onAgentEvent(e: any) {
@@ -466,11 +509,7 @@ export class CallJob extends DurableObject<Env> {
 
   private onTool(name: string, callId: string, argsJson: string) {
     const job = this.job!;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(argsJson || "{}");
-    } catch {}
-    const args: Record<string, any> = isObject(parsed) ? parsed : {};
+    const { parsed, args } = parseArgs(argsJson);
     switch (name) {
       case "send_dtmf":
         // xAI sends the tones itself and expects no reply.
@@ -513,7 +552,7 @@ export class CallJob extends DurableObject<Env> {
   }
 
   private output(callId: string, result: unknown, respond: boolean) {
-    send(this.agent, { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(result) } });
+    send(this.agent, toolOutput(callId, result));
     if (respond) this.respond();
   }
 
@@ -552,7 +591,7 @@ export class CallJob extends DurableObject<Env> {
   private prompt(result: { answers: Answer[]; note?: string }) {
     const callId = `call-msg-${Date.now()}`;
     send(this.agent, { type: "conversation.item.create", item: { type: "function_call", call_id: callId, name: "check_messages", arguments: "{}" } });
-    send(this.agent, { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(result) } });
+    send(this.agent, toolOutput(callId, result));
     this.respond();
   }
 
@@ -671,7 +710,7 @@ export class CallJob extends DurableObject<Env> {
     job.endedAt ??= Date.now();
     job.endReason ??= reason;
     this.setStatus("ended", { reason: job.endReason });
-    for (const timer of [this.openerTimer, this.hangupTimer, this.quietTimer]) if (timer) clearTimeout(timer);
+    for (const timer of [this.openerTimer, this.hangupTimer, this.quietTimer, this.simTimer]) if (timer) clearTimeout(timer);
     for (const ws of [this.agent, this.sim]) {
       try {
         ws?.close(1000, "call ended");

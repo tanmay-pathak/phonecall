@@ -638,6 +638,70 @@ for (const [name, { reply, spoke = true, claimed = true }, expected] of [
   });
 }
 
+// ---- Simulated calls ----
+
+async function simulatedCall() {
+  const c = await w.call({}, { to: undefined, simulate: "You are a phone menu. Say: press 1 for orders." });
+  assert.equal(c.started.status, 201);
+  await c.connectSim();
+  return c;
+}
+
+async function simQuiet(c, args) {
+  const outputs = () => c.simSent.filter((m) => m.item?.type === "function_call_output").length;
+  const before = outputs();
+  c.sim({ type: "response.function_call_arguments.done", name: "stay_quiet", call_id: "sim-tool", arguments: JSON.stringify(args) });
+  await until("the tool output", () => outputs() > before);
+}
+
+test("a simulated callee gets its persona, and both sides join the call", async () => {
+  const c = await simulatedCall();
+  await c.connect();
+  const { session } = c.simSent.find((m) => m.type === "session.update");
+  assert.match(session.instructions, /You are a phone menu\. Say: press 1 for orders\./);
+  assert.deepEqual(session.tools.map((t) => t.name), ["stay_quiet"]);
+  assert.doesNotMatch(c.instructions(), /press 1 for orders/);
+  await c.twilio("completed");
+  await c.done();
+});
+
+test("a simulated callee that stays quiet speaks again only if it said when", async () => {
+  const c = await simulatedCall();
+  await simQuiet(c, {});
+  await pause(300);
+  assert.equal(c.simPrompts(), 1);
+  await simQuiet(c, { seconds: 10 });
+  await pause(200);
+  assert.equal(c.simPrompts(), 1);
+  await until("the next turn", () => c.simPrompts() === 2);
+  await pause();
+  assert.equal(c.simPrompts(), 2);
+});
+
+test("a simulated callee's pause starts after its line has played, and lasts a minute at most", async () => {
+  const c = await simulatedCall();
+  c.sim({ type: "response.output_audio_transcript.done", transcript: "x".repeat(200) }); // 14 seconds of speech
+  await simQuiet(c, { seconds: 1 });
+  await pause(400);
+  assert.equal(c.simPrompts(), 1);
+  await until("the next turn", () => c.simPrompts() === 2);
+  await simQuiet(c, { seconds: 3600 });
+  await until("the turn after the longest pause", () => c.simPrompts() === 3);
+});
+
+test("a simulated callee's pause ends when it speaks sooner or the call ends", async () => {
+  const c = await simulatedCall();
+  await simQuiet(c, { seconds: 5 });
+  c.sim({ type: "response.created" });
+  await pause();
+  assert.equal(c.simPrompts(), 1);
+  await simQuiet(c, { seconds: 5 });
+  await c.twilio("completed");
+  await c.done();
+  await pause();
+  assert.equal(c.simPrompts(), 1);
+});
+
 // ---- Keypad ----
 
 test("keypad presses are readable in the MCP log and the CLI, whatever shape xAI sends", async () => {

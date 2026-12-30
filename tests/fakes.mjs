@@ -21,6 +21,7 @@ const SECRETS = {
   TWILIO_AUTH_TOKEN: "test-twilio-token",
   TWILIO_PHONE_NUMBER: "+14155550100",
   PRINCIPAL_NAME: "Robin",
+  SIM_NUMBER: "+14155550199",
 };
 
 // Fake answers, for the `fakes` argument of `call()`.
@@ -121,6 +122,8 @@ class FakeCall {
     this.xaiHangups = 0;
     this.summaries = 0;
     this.sent = [];
+    this.simCallId = `xai-sim-${n}`;
+    this.simSent = [];
   }
 
   // A fresh stub each time, because a restart breaks existing ones.
@@ -141,7 +144,11 @@ class FakeCall {
   // The callee answers, and xAI tells the Worker that the SIP leg arrived.
   async answer() {
     await this.twilio("in-progress");
-    const body = JSON.stringify({ type: "realtime.call.incoming", data: { call_id: this.xaiCallId, sip_headers: [{ name: "X-Job-Id", value: this.id }] } });
+    await this.sipLeg(this.xaiCallId, "X-Job-Id");
+  }
+
+  async sipLeg(callId, header) {
+    const body = JSON.stringify({ type: "realtime.call.incoming", data: { call_id: callId, sip_headers: [{ name: header, value: this.id }] } });
     const id = randomUUID();
     const ts = String(Math.floor(Date.now() / 1000));
     const signature = createHmac("sha256", SECRETS.XAI_WEBHOOK_SECRET).update(`${id}.${ts}.${body}`).digest("base64");
@@ -152,6 +159,20 @@ class FakeCall {
   async connect() {
     await this.answer();
     await until("the voice session to be set up", () => this.sent.some((m) => m.type === "session.update"));
+  }
+
+  // In a simulated call, the callee is a second xAI session.
+  async connectSim() {
+    await this.sipLeg(this.simCallId, "X-Sim-Job");
+    await until("the simulated callee's first turn", () => this.simPrompts() === 1);
+  }
+
+  sim(event) {
+    this.simWs.send(JSON.stringify(event));
+  }
+
+  simPrompts() {
+    return this.simSent.filter((m) => m.type === "response.create").length;
   }
 
   instructions() {
@@ -228,16 +249,18 @@ async function network(req, calls, unexpected) {
     return answer(bySid, "phoneHangup", status(200));
   }
   if (url.hostname === "api.x.ai" && path === "/v1/realtime") {
-    const c = calls.find((c) => c.xaiCallId === url.searchParams.get("call_id"));
+    const callId = url.searchParams.get("call_id");
+    const c = calls.find((c) => c.xaiCallId === callId || c.simCallId === callId);
+    const sim = c.simCallId === callId;
     return answer(c, "voice", () => {
       const [client, server] = Object.values(new WebSocketPair());
       server.accept();
       server.addEventListener("message", (m) => {
         const event = JSON.parse(m.data);
-        c.sent.push(event);
+        (sim ? c.simSent : c.sent).push(event);
         if (event.type === "response.create") server.send(JSON.stringify({ type: "response.done" }));
       });
-      c.ws = server;
+      c[sim ? "simWs" : "ws"] = server;
       return new Response(null, { status: 101, webSocket: client });
     });
   }

@@ -132,20 +132,35 @@ export function callerTools(principal: string) {
   ];
 }
 
-// A second Grok agent that plays the person being called, for test calls without a human.
+// A second Grok agent that plays the other side, a person or a recording, for test calls without a human.
 export function simulatedCalleeInstructions(persona: string): string {
   return `## Role & Persona
-You are answering the phone at work. ${persona.trim()}
+You are the other end of a phone call: a person, or a recording such as a phone menu, call screening or voicemail. Speak first. Play this part and follow any script in it exactly:
+
+${persona.trim()}
 
 ## Conversation Flow
-- Answer the phone the way this person would, for example with the business name.
-- Respond to the caller naturally. Ask the questions this person would ask.
-- If the caller says goodbye, say bye.
+- As a person: answer the phone the way this person would, for example with the business name. Respond naturally and ask what this person would ask. If the caller says goodbye, say bye.
+- As a recording: read your script word for word and don't chat. The caller's keypresses reach you as text, so react to them as the script says. For a tone, say "beep" aloud.
+- To pause or say nothing, call \`stay_quiet\`. Set \`seconds\` if you should speak again by yourself, for example to finish a sentence or pick up later. Leave it out to wait for the caller.
+- If a recording hands over to a person, become that person.
 
 ## Voice & Communication Style
-- You are a busy real person: short, casual sentences, one or two per turn.
+- As a person, you are busy and real: short, casual sentences, one or two per turn.
 - Respond only in English.`;
 }
+
+export const simulatedCalleeTools = [
+  {
+    type: "function",
+    name: "stay_quiet",
+    description: "Say nothing more for now.",
+    parameters: {
+      type: "object",
+      properties: { seconds: { type: "number", description: "Speak again after this many seconds, up to 60. Leave it out to wait for the caller." } },
+    },
+  },
+];
 
 export function summaryPrompt(job: Job, transcript: string, questions: string): string {
   return `${job.principal} asked an assistant (${job.agentName}) to make a phone call to ${job.to}. Write the after-call report.
