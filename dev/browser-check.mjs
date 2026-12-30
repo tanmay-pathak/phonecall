@@ -18,6 +18,13 @@ try {
   await context.addInitScript(() => {
     globalThis.micRequests = 0;
     if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { globalThis.micRequests++; throw new Error("no microphone"); };
+    globalThis.sockets = [];
+    globalThis.WebSocket = class extends WebSocket {
+      constructor(url) {
+        super(url);
+        globalThis.sockets.push(this);
+      }
+    };
     const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (to, ...rest) {
       if (to === this.context.destination) {
@@ -63,6 +70,15 @@ try {
   await page.getByRole("log").getByText(hostile).waitFor();
   assert.equal(await page.locator("#app img, #app script").count(), 0);
   step("the transcript follows the call, and shows HTML as plain text");
+
+  const lines = () => page.getByRole("log").locator("li p").allInnerTexts();
+  const before = await lines();
+  await page.evaluate(() => globalThis.sockets.at(-1).close());
+  await c.say("Said while the page was disconnected.");
+  await page.getByText("Said while the page was disconnected.").waitFor();
+  assert.deepEqual(await lines(), [...before, "Said while the page was disconnected."]);
+  assert.equal(await page.evaluate(() => globalThis.sockets.length), 2);
+  step("a dropped connection comes back without missing or repeated lines");
 
   const stopAudio = await listenIn(c);
   const heard = () =>
