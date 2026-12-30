@@ -477,12 +477,8 @@ export class CallJob extends DurableObject<Env> {
         return;
       }
       case "end_call":
-        job.endCall = { outcome: args.outcome ?? "done", notes: args.notes };
-        this.ctx.waitUntil(this.save());
-        this.emit("end_call", job.endCall);
         this.output(callId, { ok: true }, false);
-        this.hangupPending = true;
-        if (!this.responseActive) this.scheduleHangup();
+        this.finish({ outcome: args.outcome ?? "done", notes: args.notes });
         return;
       default:
         this.output(callId, { error: `unknown tool ${name}` }, true);
@@ -517,6 +513,16 @@ export class CallJob extends DurableObject<Env> {
     this.emit("input_timeout", { id });
     this.queue.push({ question: q.question, answer: null, note: `${this.job.principal} didn't answer in time. Say you'll have to get back to them on that part and keep going.` });
     this.flush();
+  }
+
+  // The first outcome wins if the agent ends the call more than once.
+  private finish(endCall: NonNullable<Job["endCall"]>) {
+    if (this.hangupPending) return;
+    this.hangupPending = true;
+    this.job!.endCall = endCall;
+    this.ctx.waitUntil(this.save());
+    this.emit("end_call", endCall);
+    if (!this.responseActive) this.scheduleHangup();
   }
 
   private scheduleHangup() {

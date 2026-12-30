@@ -404,6 +404,22 @@ test("the agent saying goodbye hangs up once", async () => {
   assert.deepEqual(await c.errors(), []);
 });
 
+test("ending the call twice keeps the first outcome and hangs up once", async () => {
+  const c = await w.call({ summary: status(500) });
+  await c.connect();
+  await c.say("All set, bye.");
+  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  c.tool("end_call", JSON.stringify({ outcome: "not_done", notes: "Second." }));
+  await until("both outputs", () => c.outputs().length === 2);
+  await until("the voice hangup", () => c.xaiHangups);
+  await c.twilio("completed");
+  const { report } = await c.done();
+  assert.equal(report.outcome, "done");
+  assert.match(report.summary, /Ordered/);
+  assert.equal((await c.events()).filter((e) => e.type === "end_call").length, 1);
+  assert.equal(c.xaiHangups, 1);
+});
+
 test("failed hangup requests are recorded, and the phone leg is still ended", async () => {
   const c = await w.call({ xaiHangup: status(500), phoneHangup: status(503) });
   await c.connect();

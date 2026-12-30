@@ -157,8 +157,18 @@ class FakeCall {
     this.voice({ type: "response.function_call_arguments.done", name, call_id: `tool-${randomUUID()}`, arguments: args });
   }
 
+  // What the Worker returned from tool calls, including ones it added itself.
+  outputs() {
+    return this.sent.filter((m) => m.item?.type === "function_call_output").map((m) => JSON.parse(m.item.output));
+  }
+
   answersGiven() {
-    return this.sent.filter((m) => m.item?.type === "function_call_output").flatMap((m) => JSON.parse(m.item.output).answers ?? []);
+    return this.outputs().flatMap((o) => o.answers ?? []);
+  }
+
+  // How many times the Worker asked the voice agent to speak.
+  prompts() {
+    return this.sent.filter((m) => m.type === "response.create").length;
   }
 
   async watch(after = 0, timeout = 0) {
