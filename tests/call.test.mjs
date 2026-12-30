@@ -884,7 +884,7 @@ test("the caller is told to ask its owner directly, and to act on an instruction
   const c = await w.call();
   await c.connect();
   assert.match(c.instructions(), /`request_input`.*the exact fact or decision you need, like "Are you free for dinner on Friday\?"/);
-  assert.match(c.instructions(), /pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
+  assert.match(c.instructions(), /Pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /never whether to ask or check/);
 });
@@ -1028,6 +1028,131 @@ test("an answer that arrives while the agent is choosing to stay quiet is delive
   assert.deepEqual(c.answersGiven(), []);
   c.voice({ type: "response.done" });
   await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.equal(c.prompts(), 2);
+});
+
+const cancels = (c) => c.sent.filter((m) => m.type === "response.cancel").length;
+const answerQ1 = (c, answer = "Yes") => w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer });
+
+// Returns once the Worker knows that they are talking. Works once per call.
+async function startTalking(c) {
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  await until("the speech", async () => (await c.events()).some((e) => e.data.timing === "first_speech_heard"));
+}
+
+async function waitingCall(options) {
+  const c = await askingCall(options);
+  await until("the opening", () => c.prompts() === 1);
+  return c;
+}
+
+test("an answer that arrives while they talk is there before the agent's next turn, and isn't prompted for again", async () => {
+  const c = await waitingCall();
+  await startTalking(c);
+  await answerQ1(c);
+  await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.match(c.outputs().at(-1).note, /never say that you're still checking.*moved on/);
+  assert.equal(c.prompts(), 1);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Okay, eight works." });
+  c.voice({ type: "response.done" });
+  await pause();
+  assert.deepEqual([c.prompts(), cancels(c), c.answersGiven().length], [1, 0, 1]);
+});
+
+test("an answer that arrives during a noise that xAI doesn't reply to still gets its own turn", async () => {
+  const c = await waitingCall();
+  await startTalking(c);
+  await answerQ1(c);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await until("the prompt", () => c.prompts() === 2);
+  await pause();
+  assert.deepEqual([c.prompts(), c.answersGiven().length], [2, 1]);
+});
+
+test("an answer that arrives just after a turn started replaces that turn before it says anything", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  await pause(50);
+  await answerQ1(c);
+  await until("the cancel", () => cancels(c) === 1);
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2);
+  assert.deepEqual([cancels(c), c.answersGiven().length], [1, 1]);
+});
+
+test("an answer that arrives between their last word and the reply to it isn't lost or prompted for twice", async (t) => {
+  // At normal speed, because the gap is too short to hit otherwise.
+  const slow = await startWorker({ speed: 1 });
+  t.after(() => slow.stop());
+  const c = await slow.call();
+  await c.connect();
+  c.tool("request_input", JSON.stringify({ question: "Is eight okay?" }));
+  await until("the opening", () => c.prompts() === 1);
+  await startTalking(c);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await pause(50);
+  await slow.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  c.voice({ type: "response.created" });
+  await until("the cancel", () => cancels(c) === 1);
+  assert.deepEqual([c.prompts(), c.answersGiven().length], [1, 0]);
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2);
+  assert.equal(c.answersGiven().length, 1);
+});
+
+test("an answer still gets through if xAI never confirms the canceled turn", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  await pause(50);
+  await answerQ1(c);
+  await until("the prompt", () => c.prompts() === 2);
+  assert.equal(c.answersGiven().length, 1);
+});
+
+test("a turn that is already speaking isn't cut off by an answer", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "Sure, " });
+  await pause(50);
+  await answerQ1(c);
+  await pause(200);
+  assert.deepEqual([cancels(c), c.answersGiven().length], [0, 0]);
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2);
+  assert.equal(c.answersGiven().length, 1);
+});
+
+test("an answer that arrives while they talk over the agent is there before its next turn", async () => {
+  const c = await waitingCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "Sure, " });
+  await startTalking(c);
+  await answerQ1(c);
+  c.voice({ type: "response.done" });
+  await until("the answer", () => c.answersGiven().length === 1);
+  assert.deepEqual([c.prompts(), cancels(c)], [1, 0]);
+});
+
+test("checking for messages after an answer has arrived doesn't claim that there is none", async () => {
+  const c = await waitingCall();
+  c.tool("check_messages", "{}");
+  await until("the first check", () => /No answer yet/.test(c.outputs().at(-1)?.note));
+  assert.equal(c.prompts(), 1);
+  await startTalking(c);
+  await answerQ1(c);
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  c.voice({ type: "response.created" });
+  c.tool("check_messages", "{}");
+  c.voice({ type: "response.done" });
+  await until("the second check", () => /already have every answer/.test(c.outputs().at(-1).note));
+  await until("a turn that uses the answer", () => c.prompts() === 2);
+  // Checking again can't start a loop.
+  c.voice({ type: "response.created" });
+  c.tool("check_messages", "{}");
+  c.voice({ type: "response.done" });
+  await pause();
   assert.equal(c.prompts(), 2);
 });
 

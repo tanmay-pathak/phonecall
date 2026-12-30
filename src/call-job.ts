@@ -23,6 +23,10 @@ const HANGUP_CHECK_MS = 10_000;
 // Longer than both summary timeouts together.
 const FINALIZE_RETRY_MS = 90_000;
 const MAX_PRESSES_PER_PROMPT = 4;
+// How long xAI gets to start its own reply after they stop talking.
+const REPLY_STARTS_MS = 400;
+// How long to wait for xAI to confirm a canceled turn.
+const CANCEL_MS = 2_000;
 // After asking the agent for a goodbye, hang up anyway once nothing has happened for this long.
 const GOODBYE_MS = 20_000;
 // Longer while they talk, so that a long last remark isn't cut off.
@@ -111,6 +115,13 @@ export class CallJob extends DurableObject<Env> {
   simTimer: ReturnType<typeof setTimeout> | null = null;
   simAudioEndsAt = 0;
   queue: Answer[] = [];
+  // Running from when they stop talking until xAI's reply starts.
+  replyTimer: ReturnType<typeof setTimeout> | null = null;
+  // The current turn has started, but has said and done nothing yet.
+  turnUnused = false;
+  cancelTimer: ReturnType<typeof setTimeout> | null = null;
+  // The agent was given an answer without a prompt to speak, and hasn't reacted to it yet.
+  answerUnused = false;
   // Everything heard since the last keypress. Menu steps can share an ending, like "press 1 to confirm".
   unansweredPrompt = "";
   pressesByPrompt = new Map<string, number>();
@@ -469,8 +480,7 @@ export class CallJob extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?`, answer, Date.now(), questionId);
     this.emit("answer", { id: questionId, answer, late: q.status === "timed_out", via });
     if (!this.agent) return { ok: true, delivered: false };
-    this.queue.push({ question: q.question, answer });
-    this.flush();
+    this.deliver({ question: q.question, answer });
     return { ok: true, delivered: true };
   }
 
@@ -604,18 +614,27 @@ export class CallJob extends DurableObject<Env> {
         if (this.heardSinceQuiet) this.extendGoodbye(GOODBYE_MS);
         this.setPartial("");
         this.clearQuietTimer();
+        this.clearReplyTimer();
+        this.turnUnused = true;
+        this.replaceStaleTurn();
         break;
       case "response.output_audio_transcript.delta":
+        this.turnUsed();
+        this.answerUnused = false;
         if (typeof e.delta === "string") this.setPartial(this.partial + e.delta);
         break;
       case "response.output_audio.delta":
       case "response.function_call_arguments.delta":
+        this.turnUsed();
+        break;
       case "input_audio_buffer.append":
       case "ping":
         break;
       case "response.output_audio_transcript.done": {
         const text = e.transcript?.trim();
         if (!text) break;
+        this.turnUsed();
+        this.answerUnused = false;
         this.emit("said", { who: "agent", text });
         this.setPartial("");
         this.audioEndsAt = Math.max(this.audioEndsAt, this.responseStartedAt + text.length * MS_PER_CHAR);
@@ -660,17 +679,24 @@ export class CallJob extends DurableObject<Env> {
         if (this.recapUnanswered) this.resumeAfterRecap();
         else this.extendGoodbye(GOODBYE_SPEECH_MS);
         this.clearQuietTimer();
+        this.clearReplyTimer();
         if (this.openerTimer) clearTimeout(this.openerTimer);
         break;
       case "input_audio_buffer.speech_stopped":
         this.setSpeaking(false);
         this.extendGoodbye(GOODBYE_MS);
-        setTimeout(() => this.flush(), 400);
+        this.clearReplyTimer();
+        this.replyTimer = setTimeout(() => {
+          this.replyTimer = null;
+          this.flush();
+        }, REPLY_STARTS_MS);
         break;
       case "response.function_call_arguments.done":
+        this.turnUsed();
         this.onTool(e.name, e.call_id, e.arguments);
         break;
       case "response.done":
+        this.turnUsed();
         this.responseActive = false;
         this.setPartial("");
         this.restartConfirmationTimer();
@@ -691,6 +717,7 @@ export class CallJob extends DurableObject<Env> {
   private onTool(name: string, callId: string, argsJson: string) {
     const job = this.job!;
     const { parsed, args } = parseArgs(argsJson);
+    if (name !== "check_messages") this.answerUnused = false;
     switch (name) {
       case "send_dtmf":
         // xAI sends the tones itself and expects no reply.
@@ -711,6 +738,7 @@ export class CallJob extends DurableObject<Env> {
         const answers = this.queue.splice(0);
         // With nothing to report, stay quiet instead of prompting a turn ("Still nothing...").
         if (answers.length) this.output(callId, withNote(answers), true);
+        else if (!this.questions("pending").length) this.output(callId, { answers: [], note: "You already have every answer. They're in the earlier check_messages results." }, false);
         else this.output(callId, { answers: [], note: "No answer yet. Don't comment on it; carry on only if they talk to you." }, false);
         return;
       }
@@ -749,14 +777,50 @@ export class CallJob extends DurableObject<Env> {
     if (!this.agent) return;
     this.clearQuietTimer();
     this.goodbyeDue = false;
+    this.answerUnused = false;
     send(this.agent, { type: "response.create" });
     this.responseActive = true;
   }
 
   private flush() {
+    if (this.queue.length && this.agent && this.userSpeaking && !this.responseActive && !this.hangupPending && !this.ending) {
+      // xAI replies to their speech by itself, so that turn only needs to know the answer.
+      this.give(withNote(this.queue.splice(0)));
+      this.answerUnused = true;
+    }
     if (!this.canPrompt) return;
     if (this.queue.length) this.prompt(withNote(this.queue.splice(0)));
-    else if (this.goodbyeDue) this.respond();
+    else if (this.goodbyeDue || this.answerUnused) this.respond();
+  }
+
+  // An answer has to reach the agent before its next words, or it says that it's still checking.
+  private deliver(answer: Answer) {
+    this.queue.push(answer);
+    this.replaceStaleTurn();
+    this.flush();
+  }
+
+  // A turn that started without a waiting answer is canceled if it hasn't said anything. flush() then starts one that has the answer.
+  private replaceStaleTurn() {
+    if (!this.turnUnused || !this.queue.length || this.hangupPending || this.ending) return;
+    this.turnUnused = false;
+    send(this.agent, { type: "response.cancel" });
+    this.cancelTimer = setTimeout(() => {
+      this.cancelTimer = null;
+      this.responseActive = false;
+      this.flush();
+    }, CANCEL_MS);
+  }
+
+  private turnUsed() {
+    this.turnUnused = false;
+    if (this.cancelTimer) clearTimeout(this.cancelTimer);
+    this.cancelTimer = null;
+  }
+
+  private clearReplyTimer() {
+    if (this.replyTimer) clearTimeout(this.replyTimer);
+    this.replyTimer = null;
   }
 
   // The agent chose silence, so nothing else would make it speak if the other side is silent too.
@@ -788,15 +852,19 @@ export class CallJob extends DurableObject<Env> {
   }
 
   private get canPrompt() {
-    return !!this.agent && !this.responseActive && !this.userSpeaking && !this.hangupPending && !this.ending;
+    return !!this.agent && !this.responseActive && !this.userSpeaking && !this.replyTimer && !this.hangupPending && !this.ending;
   }
 
-  // Prompt the agent with a check_messages tool result. A plain system message gets ignored by the model.
   private prompt(result: { answers: Answer[]; note?: string }) {
+    this.give(result);
+    this.respond();
+  }
+
+  // Tell the agent something with a check_messages tool result. A plain system message gets ignored by the model.
+  private give(result: { answers: Answer[]; note?: string }) {
     const callId = `call-msg-${Date.now()}`;
     send(this.agent, { type: "conversation.item.create", item: { type: "function_call", call_id: callId, name: "check_messages", arguments: "{}" } });
     send(this.agent, toolOutput(callId, result));
-    this.respond();
   }
 
   private expireQuestion(id: string) {
@@ -804,8 +872,7 @@ export class CallJob extends DurableObject<Env> {
     if (!q || !this.job) return;
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE id = ?`, id);
     this.emit("input_timeout", { id });
-    this.queue.push({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say you'll have to get back to them on that part, and keep going." });
-    this.flush();
+    this.deliver({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say you'll have to get back to them on that part, and keep going." });
   }
 
   private countPress() {
@@ -982,7 +1049,7 @@ export class CallJob extends DurableObject<Env> {
     this.setSpeaking(false);
     this.setStatus("ended", { reason: job.endReason });
     this.live.callEnded(!!job.listen);
-    for (const timer of [this.openerTimer, this.hangupTimer, this.goodbyeTimer, this.quietTimer, this.simTimer]) if (timer) clearTimeout(timer);
+    for (const timer of [this.openerTimer, this.hangupTimer, this.goodbyeTimer, this.quietTimer, this.simTimer, this.replyTimer, this.cancelTimer]) if (timer) clearTimeout(timer);
     for (const ws of [this.agent, this.sim]) {
       try {
         ws?.close(1000, "call ended");
