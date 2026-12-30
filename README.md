@@ -80,7 +80,7 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 
 ## Follow a call in the browser
 
-Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions and hang up.
+Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions. **Hang up** ends a live call with one tap, from its page or from the list.
 
 Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. **Mute sound** and **Stop listening** change only what you hear. To hear a call again later, it has to be [recorded](#recordings).
 
