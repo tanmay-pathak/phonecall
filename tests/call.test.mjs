@@ -460,6 +460,24 @@ test("the caller is told to say it's an AI assistant in its opening line", async
   assert.match(c.instructions(), /first sentence to each new person.*"Hi, this is Kim, an AI assistant calling for Alex/);
 });
 
+test("the caller is told to introduce itself first, even to someone who has already answered its question", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Opening:.*already asked or told you something, say that sentence first/);
+  assert.match(c.instructions(), /Call screening.*A person who joins is a new person: start with your opening/);
+});
+
+test("the caller is told to keep its intentions to itself, and to say goodbye to a person", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /hears EVERY word you say.*NEVER announce that you're staying quiet, waiting for them or hanging up/);
+  assert.match(c.instructions(), /Skip the goodbye only when you hang up on a recording/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  const description = (name) => tools.find((t) => t.name === name).description;
+  assert.match(description("stay_quiet"), /no words before or after it/);
+  assert.match(description("end_call"), /With a person, say a short goodbye in the same turn, or nothing if you've already said it/);
+});
+
 test("a hangup request that gets no answer times out", async () => {
   const c = await w.call({ xaiHangup: never });
   await c.connect();
