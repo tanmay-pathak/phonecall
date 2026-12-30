@@ -238,7 +238,7 @@ Deploy between calls, because a deploy can hang up a live call.
 ## Good to know
 
 - A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening adds about $0.0044, unless you [turn it off](#turn-listening-off).
-- The caller introduces itself by name and says who it is calling for. It is told to say that it is an AI every time someone asks, and never to claim to be human. A brief can't change that.
+- The caller introduces itself by name and says who it is calling for. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. To ask for it, add a line to the brief, like "Say in your first sentence that you are an AI." Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 
