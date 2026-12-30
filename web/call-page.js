@@ -1,5 +1,6 @@
 import { briefControl, hangupControl, listenControl, questionCards, reportSection, transcript } from "./call-controls.js";
 import { clock, duration, exchange, note, phone, statusText } from "./call-text.js";
+import { costSection } from "./cost-section.js";
 import { h, setText } from "./dom.js";
 import { recordingControl, recordingNow } from "./recording-control.js";
 
@@ -20,6 +21,7 @@ export function callPage(root, ctx) {
   const questions = questionCards(ctx);
   const hangup = hangupControl(ctx);
   const report = reportSection(ctx);
+  const costs = costSection(ctx);
   const recording = recordingControl(ctx);
   const live = recordingNow(ctx);
   const script = transcript(ctx, (e, before) => {
@@ -54,7 +56,7 @@ export function callPage(root, ctx) {
         brief.el,
         hangup.el,
       ),
-      h("div", { className: "call-body" }, report.el, recording.el, script.el),
+      h("div", { className: "call-body" }, report.el, costs.el, recording.el, script.el),
       dock,
     ),
   );
@@ -69,7 +71,7 @@ export function callPage(root, ctx) {
     root.dataset.status = call.status;
     levels.hidden = player.state !== "playing" && player.state !== "muted";
     setText(offline, ctx.connection() === "retrying" ? "Connection lost. Reconnecting, and nothing will be missed." : "");
-    for (const part of [brief, report, recording, script, questions, live, listen, hangup]) part.update();
+    for (const part of [brief, report, costs, recording, script, questions, live, listen, hangup]) part.update();
     tick();
   }
 

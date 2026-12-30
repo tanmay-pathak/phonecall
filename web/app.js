@@ -3,6 +3,7 @@ import { callPage } from "./call-page.js";
 import { CallState } from "./call-state.js";
 import { phone, statusText } from "./call-text.js";
 import { Connection } from "./connection.js";
+import { sumText } from "./cost-section.js";
 import { h, setText } from "./dom.js";
 import { Player } from "./player.js";
 
@@ -92,6 +93,7 @@ async function callsPage() {
 function callRow(call) {
   const at = new Date(call.created_at);
   const when = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const cost = call.cost && sumText(call.cost);
   return h(
     "li",
     { "data-status": call.status },
@@ -102,6 +104,7 @@ function callRow(call) {
       h("span", { className: "calls-status" }, statusText(call.status)),
       h("span", { className: "calls-brief" }, call.brief.split("\n")[0]),
       h("time", { dateTime: at.toISOString() }, when),
+      cost && h("span", { className: "calls-cost" }, cost.amount, cost.mark && ` ${cost.mark}`),
     ),
   );
 }
@@ -135,6 +138,11 @@ function watchCall(id) {
     connection: () => connection?.state ?? "connecting",
     reply: async (question_id, answer) => void (await api("POST", `/calls/${id}/reply`, { question_id, answer })),
     hangup: () => api("POST", `/calls/${id}/hangup`),
+    loadCosts: () =>
+      api("GET", `/calls/${id}/costs`).catch((err) => {
+        if (err.status === 401) signedOut();
+        throw err;
+      }),
     keepRecording: () => changeRecording("POST", "keep-recording"),
     deleteRecording: () => changeRecording("DELETE", "recording"),
     // An audio element doesn't say why it failed.

@@ -60,7 +60,7 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
       return ok(cookie("", 0));
     case "GET calls": {
       const rows = await registry(env).list(50);
-      return Response.json(rows.map(({ id, to, brief, status, created_at }) => ({ id, to, brief, status, created_at })), { headers: { "Cache-Control": "no-store" } });
+      return Response.json(rows.map(({ id, to, brief, status, created_at, cost }) => ({ id, to, brief, status, created_at, cost })), { headers: { "Cache-Control": "no-store" } });
     }
     case "POST calls/:id/reply": {
       const { question_id, answer } = await body(req);
@@ -72,6 +72,10 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
     case "POST calls/:id/hangup": {
       const result = await job(env, id).hangup();
       return "error" in result ? error("unknown call", 404) : ok();
+    }
+    case "GET calls/:id/costs": {
+      const result = await job(env, id).showCosts();
+      return "error" in result ? error(result.error, result.status) : Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }
     case "GET calls/:id/recording":
       return job(env, id).fetch("https://call/recording", { headers: rangeHeaders(req, { "X-Session": session }) });
