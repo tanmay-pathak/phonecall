@@ -77,8 +77,8 @@ try {
   step("the list keeps itself up to date");
 
   await converse(c);
-  await page.getByText("Sam pressed 1").waitFor();
-  await page.getByText("Sam is staying quiet").waitFor();
+  await page.getByText("Alex pressed 1").waitFor();
+  await page.getByText("Alex is staying quiet").waitFor();
   speak(c);
   await page.getByText("Could you waive the fee this once, since").waitFor();
   const hostile = `<img src=x onerror=alert(1)><script>alert(2)</script>`;
@@ -203,7 +203,7 @@ async function checkLayout() {
     await each(async (p) => {
       const words = p.getByText("Could you waive the fee this once, since");
       await words.waitFor();
-      assert.match(await words.locator("..").innerText(), /^Sam\n/);
+      assert.match(await words.locator("..").innerText(), /^Alex\n/);
 
       await p.getByRole("button", { name: "Listen", exact: true }).click();
       await p.getByText("Listening live").waitFor();
@@ -221,7 +221,7 @@ async function checkLayout() {
     await ask(c, QUESTION, 0);
     await each(async (p) => {
       await p.getByRole("heading", { name: QUESTION }).waitFor();
-      await p.getByText(/seconds left\. Then Sam says they'll have to get back to them on that part, and carries on\./).waitFor();
+      await p.getByText(/seconds left\. Then Alex says they'll have to get back to them on that part, and carries on\./).waitFor();
       assert.equal(await p.getByRole("log").getByText(QUESTION).count(), 0);
       assert.equal(await p.getByRole("alert").filter({ hasText: QUESTION }).count(), 1);
     });
@@ -264,7 +264,7 @@ async function checkLayout() {
 
     await ask(c, "Is Dr. Osei okay?", 0);
     await each((p) => p.getByRole("log").getByText("The time ran out.").waitFor({ timeout: 25_000 }));
-    await page.getByText("Time's up. Sam says they'll have to get back to them on that part, and carries on. You can still answer.").waitFor();
+    await page.getByText("Time's up. Alex says they'll have to get back to them on that part, and carries on. You can still answer.").waitFor();
     await answerBox.fill("Yes, anyone is fine.");
     await send.tap();
     await each((p) => p.getByRole("log").getByText("You answered late").waitFor());

@@ -1,6 +1,6 @@
 # phonecall
 
-Let your agent make phone calls. A Grok Voice agent places the call through Twilio, says it is an AI assistant calling for you, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
+Let your agent make phone calls. A Grok Voice agent places the call through Twilio, gives its name, says that it is calling for you, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
 
 ![How an agent makes a phone call](media/how-it-works.png)
 
@@ -10,7 +10,7 @@ You need:
 
 - a Cloudflare account
 - an [xAI API key](https://console.x.ai)
-- a Twilio account with a voice number (trial accounts can only call verified numbers)
+- a Twilio account with a voice number (trial accounts can only call verified numbers, and an upgrade removes that restriction, so check the [calling limits](#calling-limits) first)
 - Node 22.19 or later
 
 ```sh
@@ -121,9 +121,7 @@ The transcript works either way. Some places have rules about who may listen to 
 `call` also takes these options:
 
 - `--for` sets who the call is for.
-- `--as` sets the caller's name (default Sam).
-- `--voice` picks `eve`, `ara`, `rex`, `sal` or `leo`.
-- `--max-minutes` caps the call length (default 10).
+- `--max-minutes` caps the call length (default 10). The call reserves this many minutes of the [daily limit](#calling-limits).
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
 - `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
 - `--voicemail-message` gives the exact words to leave on voicemail.
@@ -157,10 +155,10 @@ Choose what happens on voicemail for each call. The MCP and HTTP fields are `voi
 | --- | --- |
 | None | Hangs up, unless the brief asks for a message |
 | `--voicemail hangup` | Always hangs up without a message |
-| `--voicemail message` | Leaves a short message worded from the brief, and says it's an AI assistant calling for you |
+| `--voicemail message` | Leaves a short message worded from the brief, with the caller's name and who it is calling for |
 | `--voicemail-message "…"` | Leaves your text word for word, up to 1000 characters |
 
-Your own text is spoken as written, so say in it who is calling and that the caller is an AI assistant.
+Your own text is spoken as written, so say in it who is calling. If you need to disclose that the caller is an AI, say that in it too.
 
 When a call reaches voicemail, the report's outcome is `voicemail`. Its `message_left` field says whether the caller spoke a message. It can't tell whether the voicemail system recorded it. The field is missing if neither the summary nor the caller said.
 
@@ -168,10 +166,11 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
 - A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and five tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet` and `end_call`.
-- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in.
+- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in. After a recap, the Worker prompts it to say goodbye instead, and hangs up if it doesn't.
+- The first time the caller tries to hang up on a person, `end_call` asks it to say goodbye. The next `end_call` hangs up. If none comes, a timer does it.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
-- Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away.
-- When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript.
+- Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away. The `answer` event records the route in `via`: `web`, `api` (the CLI and scripts) or `mcp`. The route doesn't show whether the owner or an assistant wrote the answer, so the caller doesn't present it as the owner's words unless the answer says so.
+- When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript. If that fails twice, the report holds the caller's own note instead.
 - To let you listen, TwiML `<Start><Stream>` sends Twilio's copy of both sides to the call's Durable Object, next to the SIP connection and not in its path. The stream proves itself with a random secret that works for one call. If the stream fails, the call goes on and the page says that the audio is unavailable.
 - The web pages are the plain files in `web/`, served by the Worker. Signing in swaps the token for a random session cookie that scripts can't read. The pages use only that cookie, and the CLI and MCP use only the token.
 - Simulated calls dial a second xAI SIP number, where another Grok session plays the other side. That number comes from the fictional 555-0100 to 555-0199 range, so it can't be a real line.
@@ -189,9 +188,42 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 | `PHONECALL_TOKEN` | The bearer token for the API, CLI and MCP |
 | `SIP_USERNAME`, `SIP_PASSWORD`, `XAI_WEBHOOK_SECRET`, `SIM_NUMBER` | Created by setup for the xAI SIP connection |
 
-You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`, `on`).
+You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Alex`, `altair`, `grok-4.7`, `on`). Every call uses the same caller name and voice, so a name or voice sent with a call is ignored, and the response says so. xAI lists the [voices](https://docs.grok.com/developers/model-capabilities/audio/voice). `MAX_SIMULTANEOUS_CALLS` and `DAILY_CALL_MINUTES` set the [calling limits](#calling-limits).
 
 Running `npm run setup` again replaces the xAI registration and SIP credentials. It makes a new API token unless `PHONECALL_TOKEN` is set in your environment. Run `npm run setup -- --no-sim` to skip the simulator number.
+
+## Calling limits
+
+The Worker checks these limits before it dials, for the CLI, the HTTP API and MCP alike. A refused call gets an error that names the limit, and it doesn't appear in the list of calls.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `MAX_SIMULTANEOUS_CALLS` | `2` | Calls that are live, or not yet confirmed as over (0 to 100) |
+| `DAILY_CALL_MINUTES` | `60` | Call minutes per day (0 to 9999) |
+
+The defaults suit one person: a second call can start while the first is on hold, and 60 minutes is six calls of the default maximum length. To change a limit, run `npx wrangler secret put DAILY_CALL_MINUTES` and enter a whole number. Do it between calls, because a new secret restarts the Worker and can hang up a live call. `0` refuses every call. An invalid value also refuses every call until you fix it. To return to the default, run `npx wrangler secret delete DAILY_CALL_MINUTES`.
+
+### How minutes count
+
+- A call reserves its `max_minutes` when it starts. When it ends, the reservation changes to its real length, rounded up to a whole minute. A call that nobody answered counts as 0.
+- The day resets at 00:00 UTC. A call counts toward the day it started, even if it ends after the reset. It still takes up a simultaneous call until it ends.
+- If the Worker can't confirm that a call is over, the call keeps its place for `max_minutes` plus 10 minutes. Its reserved minutes count for the rest of that day.
+- Simulated calls count toward both limits, because they also use paid Twilio and xAI time.
+- The limit is in minutes, not dollars. Prices vary by number, and Twilio and xAI bill in their own way, so use their own spending controls as well.
+
+### Which numbers can be called
+
+| Number | Allowed | Why |
+| --- | --- | --- |
+| The 50 states, Washington DC and Canada | Yes | |
+| Toll-free, such as 800 and 888 | Yes | The business that owns the number pays, and some can only be reached that way |
+| 900 and 976, as an area code, and 976 as the next three digits | No | Premium rates |
+| 911, 988 and other N11 codes, such as 411 | No | Emergency and service lines |
+| US territories, such as Puerto Rico and Guam | No | Carriers often price them as separate destinations |
+| Other +1 countries, such as Jamaica and the Bahamas | No | International rates |
+| Any area code that isn't on the list | No | It could be any of the above |
+
+The list in `src/area-codes.ts` comes from the North American Numbering Plan Administrator (NANPA). If a new area code is refused, run `node scripts/area-codes.mjs` and deploy again. These rules have no setting. Simulated calls dial xAI's SIP address instead of a phone number, so the rules don't apply to them.
 
 ## Development
 
@@ -206,8 +238,8 @@ Deploy between calls, because a deploy can hang up a live call.
 ## Good to know
 
 - A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening adds about $0.0044, unless you [turn it off](#turn-listening-off).
-- The caller is told to say it's an AI assistant in its first sentence to each person, and never to claim to be human.
-- Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Check the rules that apply to you before calling people.
+- The caller introduces itself by name and says who it is calling for. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
+- Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. To ask for it, add a line to the brief, like "Say in your first sentence that you are an AI." Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 
 ## License

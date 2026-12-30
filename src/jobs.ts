@@ -1,6 +1,5 @@
+import { refusedNumber } from "./numbers";
 import type { Env, JobEvent, Voicemail } from "./types";
-
-const E164 = /^\+[1-9]\d{7,14}$/;
 
 export function job(env: Env, id: string) {
   return env.CALL_JOB.get(env.CALL_JOB.idFromName(id));
@@ -14,14 +13,20 @@ export interface StartRequest {
   to?: string;
   brief?: string;
   principal?: string;
-  agent_name?: string;
-  voice?: string;
   max_minutes?: number;
   answer_timeout?: number;
   simulate?: string;
   voicemail?: string;
   voicemail_message?: string;
   listen?: boolean;
+}
+
+// Older clients still send these. The caller's name and voice come only from the deployment's settings.
+const IGNORED = ["as", "agent_name", "voice"];
+
+function ignoredNote(input: object): string | undefined {
+  const sent = IGNORED.filter((field) => (input as Record<string, unknown>)[field] != null);
+  return sent.length ? `ignored ${sent.join(" and ")}: the caller's name and voice are the same on every call` : undefined;
 }
 
 function parseVoicemail({ voicemail: action, voicemail_message: text }: StartRequest): { voicemail?: Voicemail } | { error: string } {
@@ -33,13 +38,16 @@ function parseVoicemail({ voicemail: action, voicemail_message: text }: StartReq
   return { voicemail: { action: "message", text: text.trim() } };
 }
 
-export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string } | { error: string; status: number }> {
+export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; note?: string } | { error: string; status: number }> {
   const simulate = typeof input.simulate === "string" && input.simulate.trim() ? input.simulate.trim() : undefined;
-  if (!simulate && !E164.test(input.to ?? "")) return { error: "to must be an E.164 number like +14155550100", status: 400 };
+  // A simulated call goes to xAI's SIP address and never to a phone number, so there is none to check.
+  const refused = simulate ? null : refusedNumber(input.to);
+  if (refused) return { error: refused, status: 400 };
   if (simulate && !env.SIM_NUMBER) return { error: "simulated calls need a SIM_NUMBER; run npm run setup again with simulation on", status: 400 };
   if (!input.principal && !env.PRINCIPAL_NAME) return { error: "say who the call is for: pass `for`, or set the PRINCIPAL_NAME secret", status: 400 };
   if (typeof input.brief !== "string" || !input.brief.trim()) return { error: "brief is required", status: 400 };
   if (input.brief.length > 8000) return { error: "brief is too long (8000 chars max)", status: 400 };
+  if (!Number.isFinite(Number(input.max_minutes ?? 10))) return { error: "max_minutes must be a number", status: 400 };
   if (input.listen !== undefined && typeof input.listen !== "boolean") return { error: "listen must be true or false", status: 400 };
   const parsed = parseVoicemail(input);
   if ("error" in parsed) return { error: parsed.error, status: 400 };
@@ -50,15 +58,13 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
     brief: input.brief,
     origin,
     principal: input.principal,
-    agentName: input.agent_name,
-    voice: input.voice,
     maxMinutes: input.max_minutes,
     answerTimeoutSec: input.answer_timeout,
     simulate,
     voicemail: parsed.voicemail,
     listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
   });
-  return "error" in result ? { error: result.error, status: 502 } : { job_id: id };
+  return "error" in result ? { error: result.error, status: result.status ?? 502 } : { job_id: id, note: ignoredNote(input) };
 }
 
 // Waits until the agent has a question, the call is over, or the deadline passes.

@@ -45,7 +45,7 @@ export async function converse(c) {
   await until("the keypress", async () => (await c.events()).some((e) => e.type === "dtmf"));
   await c.stub.age(9000);
   await them(c, "Bright Smile, this is Dana.");
-  await agent(c, "Hi Dana, I'm an AI assistant calling for Robin. I'd like to move a cleaning from Thursday at 2pm to a morning next week, if you have one.", 8000);
+  await agent(c, "Hi Dana, this is Alex, I'm calling for Robin. I'd like to move a cleaning from Thursday at 2pm to a morning next week, if you have one.", 8000);
   await them(c, "Sure, give me one second to pull that up.");
   c.tool("stay_quiet", JSON.stringify({ seconds: 30, waiting_for: "them_to_finish" }));
   await until("the quiet turn", async () => (await c.events()).some((e) => e.type === "quiet"));

@@ -3,7 +3,7 @@ import { job, registry, startJob, waitForTurn } from "./jobs";
 import type { Env } from "./types";
 
 // Minimal stateless MCP server (Streamable HTTP, JSON responses only).
-const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally and says it is an AI assistant.
+const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally. It gives its name and who it is calling for. It says that it is an AI whenever someone asks, but not unprompted. Some places require disclosure at the start of a call: if you need it, ask for it in the brief.
 1. phonecall_start with the number and a brief: the goal, facts it may share, limits, and what counts as done.
 2. phonecall_watch until it returns. "input_request": the agent is on the line waiting for your answer, so reply within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
 Use simulate (a persona) for a test call where a second AI plays the other side and nobody is dialed.`;
@@ -15,11 +15,9 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        to: { type: "string", description: "Number to call in E.164 form, like +14155550100. Omit when simulating." },
+        to: { type: "string", description: "US or Canadian number to call in E.164 form, like +14155550100. Omit when simulating." },
         brief: { type: "string", description: "What to get done: goal, facts the caller may share, limits (what not to agree to), what counts as done." },
         for: { type: "string", description: "Who the call is on behalf of (defaults to the server's PRINCIPAL_NAME)." },
-        as: { type: "string", description: "Name the caller gives (default Sam)." },
-        voice: { type: "string", enum: ["eve", "ara", "rex", "sal", "leo"] },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
         voicemail: {
@@ -115,15 +113,15 @@ async function handle(msg: Rpc, env: Env, origin: string) {
 async function callTool(name: string, a: Record<string, any>, env: Env, origin: string): Promise<unknown> {
   switch (name) {
     case "phonecall_start": {
-      const r = await startJob(env, origin, { ...a, principal: a.for, agent_name: a.as });
-      return "error" in r ? { error: r.error } : { job_id: r.job_id, next: "Call phonecall_watch with this job_id." };
+      const r = await startJob(env, origin, { ...a, principal: a.for });
+      return "error" in r ? { error: r.error } : { job_id: r.job_id, note: r.note, next: "Call phonecall_watch with this job_id." };
     }
     case "phonecall_watch": {
       const timeout = Math.min(Math.max(Number(a.timeout_seconds ?? 45), 1), 50) * 1000;
       return (await waitForTurn(env, a.job_id, Number(a.cursor ?? 0), timeout)) ?? { error: "unknown job" };
     }
     case "phonecall_reply":
-      return job(env, a.job_id).reply(a.question_id, String(a.answer ?? ""));
+      return job(env, a.job_id).reply(a.question_id, String(a.answer ?? ""), "mcp");
     case "phonecall_report": {
       const r = (await job(env, a.job_id).report()) as unknown as Awaited<ReturnType<CallJob["report"]>>;
       if (!r) return { error: "unknown job" };

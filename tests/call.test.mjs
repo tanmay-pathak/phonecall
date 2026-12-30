@@ -128,6 +128,23 @@ for (const [name, reply] of [
     await c.say("Hello?");
     c.twilio("completed").catch(() => {});
     assert.match((await c.done()).report.summary, /Summary failed/);
+    assert.equal(c.summaries, 2);
+  });
+}
+
+for (const [name, first] of [
+  ["timed out", never],
+  ["failed", status(503)],
+  ["wasn't JSON", () => Response.json({ choices: [{ message: { content: "Sorry, no." } }] })],
+]) {
+  test(`the report is written on a second try if the first ${name}`, async () => {
+    const c = await w.call({ summary: () => (c.summaries === 1 ? first() : summary("Second try.")) });
+    await c.connect();
+    await c.say("Hello?");
+    c.twilio("completed").catch(() => {});
+    assert.equal((await c.done()).report.summary, "Second try.");
+    assert.equal(c.summaries, 2);
+    assert.equal((await c.events()).filter((e) => e.type === "done").length, 1);
   });
 }
 
@@ -229,6 +246,33 @@ test("an answered question reaches the voice agent", async () => {
   await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
   assert.equal((await c.watch()).pending.length, 0);
   assert.match((await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "No" })).error, /already answered/);
+});
+
+for (const [name, via, reply] of [
+  ["the web app", "web", async (c, body) => w.browse("POST", `/app/calls/${c.id}/reply`, { cookie: await w.signIn(), body })],
+  ["the HTTP API", "api", (c, body) => c.api("POST", `/jobs/${c.id}/reply`, body)],
+  ["the CLI", "api", (c, body) => cli("reply", c.id, body.question_id, body.answer)],
+  ["MCP", "mcp", (c, body) => w.mcp("phonecall_reply", { job_id: c.id, ...body })],
+]) {
+  test(`an answer from ${name} is saved with its route, and isn't passed on as the owner's words`, async () => {
+    const c = await askingCall({ principal: "Robin" });
+    await reply(c, { question_id: "q1", answer: "Eight works" });
+    await until("the answer", () => c.answersGiven().length);
+    assert.deepEqual(c.answersGiven(), [{ question: "Is eight okay?", answer: "Eight works" }]);
+    assert.equal((await c.events()).find((e) => e.type === "answer").data.via, via);
+    assert.doesNotMatch(JSON.stringify(c.outputs()), /Robin/);
+    await c.say("Great, see you then.");
+    await c.twilio("completed");
+    await c.done();
+    assert.match(c.reportPrompt, /may come from Robin or from another assistant, so don't say that Robin thinks, said, checked or did something unless the answer says so:\n- Is eight okay\? → Eight works/);
+  });
+}
+
+test("the caller is told that an answer may not come from its owner", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  assert.match(c.instructions(), /may not come from Robin, so don't say that Robin thinks, said, checked or did something unless the answer says so/);
+  assert.doesNotMatch(JSON.stringify(c.sent.find((m) => m.type === "session.update").session), /Robin's answer/);
 });
 
 test("a question times out, and a late answer still reaches the voice agent", async () => {
@@ -393,7 +437,9 @@ test("the other side hanging up doesn't trigger a hangup", async () => {
 test("the agent saying goodbye hangs up once", async () => {
   const c = await w.call();
   await c.connect();
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 1);
+  endCall(c);
   c.voice({ type: "response.done" });
   await until("the voice hangup", () => c.xaiHangups);
   c.ws.close(1000);
@@ -423,18 +469,19 @@ test("the call still ends if xAI never says that playback finished", async () =>
   const c = await w.call();
   await c.connect();
   c.voice({ type: "output_audio_buffer.started" });
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "" }));
+  endCall(c, { other_side: "recording" });
   c.voice({ type: "response.done" });
   await until("the voice hangup", () => c.xaiHangups);
 });
 
-test("ending the call twice keeps the first outcome and hangs up once", async () => {
+test("ending the call again after the hangup started keeps the outcome and hangs up once", async () => {
   const c = await w.call({ summary: status(500) });
   await c.connect();
   await c.say("All set, bye.");
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
-  c.tool("end_call", JSON.stringify({ outcome: "not_done", notes: "Second." }));
-  await until("both outputs", () => c.outputs().length === 2);
+  endCall(c);
+  endCall(c);
+  endCall(c, { outcome: "not_done", notes: "Third." });
+  await until("every output", () => c.outputs().length === 3);
   await until("the voice hangup", () => c.xaiHangups);
   await c.twilio("completed");
   const { report } = await c.done();
@@ -442,6 +489,210 @@ test("ending the call twice keeps the first outcome and hangs up once", async ()
   assert.match(report.summary, /Ordered/);
   assert.equal((await c.events()).filter((e) => e.type === "end_call").length, 1);
   assert.equal(c.xaiHangups, 1);
+});
+
+// ---- Joining ----
+
+test("the log times the answer, the voice session and the first audio once each", async () => {
+  const c = await w.call();
+  await c.connect();
+  await c.twilio("in-progress");
+  for (let i = 0; i < 2; i++) {
+    c.voice({ type: "session.updated", session: {} });
+    c.voice({ type: "input_audio_buffer.speech_started" });
+    c.voice({ type: "output_audio_buffer.started" });
+  }
+  await c.say("Hello?");
+  const timed = (await c.events()).filter((e) => e.type === "debug" && e.data.timing);
+  assert.deepEqual(timed.map((e) => e.data.timing), ["answered", "voice_session_ready", "first_speech_heard", "first_audio_played"]);
+  assert.equal(timed[0].data.ms_since_answer, 0);
+  for (const e of timed) assert.ok(e.data.ms_since_answer >= 0 && e.data.ms_since_answer < 10_000);
+});
+
+test("the voice session is timed even if xAI joins before Twilio reports the answer", async () => {
+  const c = await w.call();
+  await c.sipLeg(c.xaiCallId, "X-Job-Id");
+  await until("the voice session", () => c.ws);
+  c.voice({ type: "session.updated", session: {} });
+  const ready = await until("the timing", async () => (await c.events()).find((e) => e.data.timing === "voice_session_ready"));
+  assert.equal(ready.data.ms_since_answer, null);
+});
+
+test("the caller is told to give its name and reason once if it joins partway through call screening", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Call screening.*join partway.*haven't given your name and reason, give them once/);
+});
+
+// ---- Goodbyes ----
+
+const endCall = (c, args) => c.tool("end_call", JSON.stringify({ outcome: "done", other_side: "person", notes: "Ordered.", ...args }));
+
+test("ending a call with a person asks for a goodbye once, and the second end_call hangs up", async () => {
+  const c = await openedCall();
+  endCall(c, { notes: "First." });
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /goodbye/);
+  await pause();
+  assert.deepEqual([c.prompts(), c.xaiHangups, await ended(c)], [2, 0, undefined]);
+  endCall(c, { notes: "Second." });
+  await until("the voice hangup", () => c.xaiHangups);
+  assert.equal((await ended(c)).notes, "Second.");
+  await pause();
+  assert.deepEqual([c.prompts(), c.xaiHangups], [2, 1]);
+});
+
+for (const [name, args] of [
+  ["a recording", { outcome: "not_done", other_side: "recording" }],
+  ["voicemail, whoever the agent says it is", { outcome: "voicemail", other_side: "person", message_left: true }],
+  ["voicemail, without saying who it is", { outcome: "voicemail", other_side: undefined }],
+]) {
+  test(`ending a call with ${name} hangs up without asking for a goodbye`, async () => {
+    const c = await openedCall();
+    endCall(c, args);
+    await until("the voice hangup", () => c.xaiHangups, 500);
+    assert.equal(c.prompts(), 1);
+  });
+}
+
+test("a call is still hung up if the agent never ends it a second time", async () => {
+  const c = await openedCall();
+  endCall(c, { outcome: "partial" });
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  c.voice({ type: "response.created" });
+  await until("the voice hangup", () => c.xaiHangups, 3000);
+  assert.equal((await ended(c)).outcome, "partial");
+});
+
+test("someone who speaks after the first end_call gets more time, but not without end", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  await pause(600);
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+  await until("the voice hangup", () => c.xaiHangups);
+});
+
+test("quiet turns on a silent line don't put off the hangup", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  for (let i = 0; i < 6 && !c.xaiHangups; i++) {
+    c.voice({ type: "response.created" });
+    c.tool("stay_quiet", JSON.stringify({ waiting_for: "them_to_finish" }));
+    c.voice({ type: "response.done" });
+    await pause(400);
+  }
+  assert.equal(c.xaiHangups, 1);
+});
+
+test("the call goes on if the agent asks its owner something after the first end_call", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  c.tool("request_input", JSON.stringify({ question: "Are you free on Friday?" }));
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+  endCall(c);
+  await until("the voice hangup", () => c.xaiHangups);
+});
+
+test("a recap that gets no reply leads to one goodbye, and the next end_call hangs up", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  await until("the prompt", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /haven't replied to your recap.*goodbye/);
+  endCall(c, { notes: "They didn't confirm." });
+  await until("the voice hangup", () => c.xaiHangups, 500);
+  assert.equal(c.prompts(), 2);
+});
+
+test("the wait for a reply starts when the recap has finished playing", async () => {
+  const c = await openedCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "output_audio_buffer.started" });
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "response.done" });
+  await pause(300);
+  c.voice({ type: "output_audio_buffer.stopped" });
+  await pause(250);
+  assert.equal(c.prompts(), 1);
+  await until("the prompt", () => c.prompts() === 2);
+});
+
+test("a call whose recap gets no reply is hung up even if the agent never ends it", async () => {
+  const c = await openedCall();
+  for (let i = 0; i < 6 && !c.xaiHangups; i++) {
+    c.voice({ type: "response.created" });
+    await quiet(c, "them_to_confirm");
+    c.voice({ type: "response.done" });
+    await pause(500);
+  }
+  assert.equal(c.xaiHangups, 1);
+  assert.equal((await ended(c)).outcome, "partial");
+});
+
+test("a reply to the recap, even a late one, keeps the call going and the goodbye request", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await pause();
+  assert.equal(c.prompts(), 1);
+  await quiet(c, "them_to_confirm");
+  await until("the prompt", () => c.prompts() === 2);
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.done" });
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 3);
+  assert.equal(c.xaiHangups, 0);
+});
+
+test("a recap in the same turn as end_call still gets time for a reply, then ends", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, call stay_quiet with them_to_confirm/);
+  c.voice({ type: "response.created" });
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 3);
+  assert.equal(c.xaiHangups, 0);
+  await until("the voice hangup", () => c.xaiHangups, 3000);
+});
+
+test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Wrapping up:.*call `stay_quiet` with "them_to_confirm" in that same turn.*right away if there's nothing to recap, say a short thank-you and goodbye/);
+  assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);
+});
+
+test("someone who is speaking when the agent ends the call isn't talked over", async () => {
+  const c = await openedCall();
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  endCall(c);
+  await until("the tool output", () => c.outputs().length === 1);
+  await pause(200);
+  assert.deepEqual([c.prompts(), c.xaiHangups], [1, 0]);
+});
+
+test("the agent's note reaches the report if they hang up before the goodbye", async () => {
+  const c = await w.call({ summary: status(500) });
+  await c.connect();
+  await c.say("Open until six.");
+  endCall(c, { notes: "Open until six." });
+  await until("the request for a goodbye", () => c.outputs().length === 1);
+  await c.twilio("completed");
+  const { report } = await c.done();
+  assert.equal(report.outcome, "done");
+  assert.match(report.summary, /Open until six/);
 });
 
 test("failed hangup requests are recorded, and the phone leg is still ended", async () => {
@@ -452,12 +703,6 @@ test("failed hangup requests are recorded, and the phone leg is still ended", as
   const errors = (await c.errors()).join();
   assert.match(errors, /xAI.*500/);
   assert.match(errors, /Twilio.*503/);
-});
-
-test("the caller is told to say it's an AI assistant in its opening line", async () => {
-  const c = await w.call({}, { principal: "Alex", agent_name: "Kim" });
-  await c.connect();
-  assert.match(c.instructions(), /first sentence to each new person.*"Hi, this is Kim, an AI assistant calling for Alex/);
 });
 
 test("the caller is told to introduce itself first, even to someone who has already answered its question", async () => {
@@ -476,6 +721,33 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
   const description = (name) => tools.find((t) => t.name === name).description;
   assert.match(description("stay_quiet"), /no words before or after it/);
   assert.match(description("end_call"), /With a person, say a short goodbye in the same turn, or nothing if you've already said it/);
+});
+
+test("the caller is told not to fill gaps in the brief with likely details", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*Don't fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
+});
+
+test("the caller and the report writer are told to keep doubt, and to leave an unanswered question open", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Questions: ask one per turn and wait for the reply, even when an answer you were given has several.*the other is still open/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "end_call").parameters.properties.notes.description, /Keep doubt.*say what they didn't confirm/);
+  await c.say("Yeah, I think we have fifteen.");
+  await c.twilio("completed");
+  await c.done();
+  assert.match(c.reportPrompt, /unsure.*say so in the summary and in the details.*the other is unconfirmed, even if the assistant's note says otherwise/);
+});
+
+test("the caller is told to ask its owner directly, and to act on an instruction instead of reading it out", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /`request_input`.*the exact fact or decision you need, like "Are you free for dinner on Friday\?"/);
+  assert.match(c.instructions(), /pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /never whether to ask or check/);
 });
 
 test("a hangup request that gets no answer times out", async () => {
@@ -522,6 +794,26 @@ test("a quiet turn gets an output but no prompt to speak, and later turns still 
   assert.ok((await cli("watch", c.id)).stderr.includes(line));
 });
 
+test("a few words in the same turn as a quiet turn are kept, and don't lead to another prompt", async () => {
+  const c = await openedCall();
+  await c.say("I'll have to check, could you hold on?");
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Sure, take your time." });
+  await quiet(c, "a_person");
+  c.voice({ type: "response.done" });
+  await pause(1200);
+  assert.equal(c.prompts(), 1);
+  assert.ok((await c.events()).some((e) => e.data.text === "Sure, take your time."));
+});
+
+test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
+  const c = await openedCall();
+  assert.match(c.instructions(), /Holding: when a person asks you to hold.*"sure, take your time" and call `stay_quiet` in that same turn.*once per hold/);
+  assert.doesNotMatch(c.instructions(), /Staying quiet:.*"one moment"/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "stay_quiet").description, /no words before or after it, except.*a person asks you to hold/);
+});
+
 test("the agent is prompted once if nothing happens after a quiet turn", async () => {
   const c = await openedCall();
   for (const [turn, waitingFor] of ["beep", "them_to_finish"].entries()) {
@@ -557,7 +849,7 @@ for (const [name, interrupt] of [
       c.voice({ type: "response.done" });
     },
   ],
-  ["the agent ends the call", (c) => c.tool("end_call", JSON.stringify({ outcome: "done", notes: "" }))],
+  ["the agent ends the call", (c) => endCall(c, { other_side: "recording" })],
   ["a hangup is requested", (c) => w.mcp("phonecall_hangup", { job_id: c.id })],
 ]) {
   test(`the agent isn't prompted after a quiet turn once ${name}`, async () => {
@@ -571,7 +863,7 @@ for (const [name, interrupt] of [
 
 test("staying quiet after ending the call changes nothing", async () => {
   const c = await openedCall();
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  endCall(c, { other_side: "recording" });
   await quiet(c, "beep");
   await until("the voice hangup", () => c.xaiHangups);
   await pause();

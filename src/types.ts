@@ -25,6 +25,9 @@ export interface Env {
   SUMMARY_MODEL?: string;
   // "off" means a call can't be listened to live unless it asks to be.
   LISTEN?: string;
+  // Calling limits. See src/limits.ts for the defaults.
+  MAX_SIMULTANEOUS_CALLS?: string;
+  DAILY_CALL_MINUTES?: string;
 }
 
 // What to do on reaching voicemail. Without text, the caller words the message from the brief.
@@ -57,10 +60,16 @@ export interface Job {
   endReason?: string;
   // Twilio accepted our hangup, so the call is over even if its final callback never comes.
   phoneEnded?: boolean;
+  // Proof that no phone call is live: Twilio refused to place it, or accepted a hangup that also ends an answered call.
+  notPlaced?: boolean;
+  phoneCompleted?: boolean;
   durationSec?: number;
   endCall?: { outcome: string; notes?: string; message_left?: boolean };
   report?: Report;
 }
+
+// How an answer arrived. It doesn't show who wrote it: the CLI and any script use "api", and an assistant may pass on the owner's own words.
+export type AnswerRoute = "web" | "api" | "mcp";
 
 export interface Question {
   id: string;

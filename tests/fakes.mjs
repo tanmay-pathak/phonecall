@@ -23,6 +23,9 @@ const SECRETS = {
   TWILIO_PHONE_NUMBER: "+14155550100",
   PRINCIPAL_NAME: "Robin",
   SIM_NUMBER: "+14155550199",
+  // Most tests share one Worker and leave calls open. tests/limits.test.mjs sets its own limits.
+  MAX_SIMULTANEOUS_CALLS: "100",
+  DAILY_CALL_MINUTES: "9999",
 };
 
 // Fake answers, for the `fakes` argument of `call()`.
@@ -41,7 +44,8 @@ export async function until(what, check, ms = 5000) {
 }
 
 // `assets` is the folder of pages to serve, `port` is where a browser can reach the Worker, and `speed` is how much faster its timers run.
-export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20 } = {}) {
+// `settings` adds Worker secrets, and removes one that is undefined.
+export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20, settings = {} } = {}) {
   // Test files run at the same time, so each builds into its own folder.
   const outdir = `${ROOT}.wrangler/test-${process.pid}`;
   const build = spawnSync("npx", ["wrangler", "deploy", "tests/worker.ts", "--dry-run", "--outdir", outdir], {
@@ -59,7 +63,7 @@ export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20 
       modules: true,
       scriptPath: `${outdir}/worker.js`,
       compatibilityDate: "2026-11-01",
-      bindings: { ...SECRETS, TEST_SPEED: String(speed) },
+      bindings: Object.fromEntries(Object.entries({ ...SECRETS, ...settings, TEST_SPEED: String(speed) }).filter(([, value]) => value !== undefined)),
       durableObjects: {
         CALL_JOB: { className: "CallJob", useSQLite: true },
         REGISTRY: { className: "Registry", useSQLite: true },
@@ -348,6 +352,7 @@ async function network(req, calls, unexpected) {
     const { messages } = await req.json();
     const c = calls.find((c) => messages[0].content.includes(c.brief));
     c.summaries++;
+    c.reportPrompt = messages[0].content;
     return answer(c, "summary", () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "The pizza is ordered." }) } }] }));
   }
   unexpected.push(req.url);

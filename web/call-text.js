@@ -35,7 +35,7 @@ const OUTCOMES = {
 /** @param {string} outcome */
 export const outcomeText = (outcome) => /** @type {Record<string, string>} */ (OUTCOMES)[outcome] ?? outcome;
 
-const QUIET = { them_to_finish: "for them to finish", beep: "for the beep", a_person: "for a person" };
+const QUIET = { them_to_finish: "for them to finish", them_to_confirm: "for them to confirm", beep: "for the beep", a_person: "for a person" };
 const NOTES = { dialing: "Dialing", ringing: "Ringing", connected: "They picked up", ended: "The call ended", hangup_requested: "Hangup requested" };
 
 /** A line for everything that isn't speech or a question. Null means it isn't worth showing. @param {JobEvent} e @param {string} agent */
