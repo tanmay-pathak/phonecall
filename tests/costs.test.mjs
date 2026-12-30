@@ -266,6 +266,48 @@ test("waiting for a price doesn't delay deleting the recording or settling the m
   await until("the lookup to still be planned", async () => (await c.stub.alarmAt()) > Date.now() + 5000);
 });
 
+test("Twilio's late callback doesn't delay the next lookup", async () => {
+  const c = await w.call({ summary, price: noPrice }, { record: false });
+  await c.connect();
+  await c.say("Hello.");
+  c.ws.close(1011);
+  await until("the hangup", async () => (await c.stub.storedJob()).phoneEnded, 6000);
+  // Twilio's last callback hasn't come, so the alarm finishes the call.
+  await c.stub.fireAlarm();
+  await c.done();
+  await until("a planned lookup", async () => (await c.stub.alarmAt()) > Date.now() + 5000);
+  const planned = await c.stub.alarmAt();
+  assert.ok(planned < Date.now() + 16_000);
+  await c.twilio("completed", { CallDuration: "42" });
+  assert.equal((await c.stub.storedJob()).durationSec, 42);
+  assert.equal(await c.stub.alarmAt(), planned);
+});
+
+test("a total that couldn't reach the list is sent again before the next lookup", async () => {
+  let ready = false;
+  const c = await finished({ fakes: { price: () => (ready ? Response.json(price("-0.04200")) : noPrice()), legs: () => Response.json({ calls: [price(null)] }) } });
+  await until("the list", async () => (await listed(c))?.missing === "waiting");
+  for (let n = 0; n < 3; n++) await nextLookup(c);
+  await until("a lookup that is minutes away", async () => (await c.stub.alarmAt()) > Date.now() + 10 * 60_000);
+  ready = true;
+  await w.registry.failCost(true);
+  try {
+    await nextLookup(c);
+    await until("a retry within 30 seconds", async () => {
+      const at = await c.stub.alarmAt();
+      return at !== null && at <= Date.now() + 30_000;
+    });
+  } finally {
+    await w.registry.failCost(false);
+  }
+  const before = lookups(c);
+  await c.stub.fireAlarm();
+  const { total } = await open(c);
+  assert.equal(total.missing, "waiting");
+  await until("the list", async () => (await listed(c))?.micros === total.micros);
+  assert.equal(lookups(c), before, "Twilio isn't asked again early");
+});
+
 test("the alarm goes back to the recording's expiry once the price is in", async () => {
   const c = await w.call({ summary }, { record: true });
   await c.connect();

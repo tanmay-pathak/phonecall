@@ -148,7 +148,9 @@ export class Costs {
   // When a finished call has to come back here next.
   get nextAt(): number | null {
     if (!this.saved) return null;
-    return this.saved.lookupAt ?? (!this.saved.published ? Date.now() + PUBLISH_RETRY_MS : null);
+    const { lookupAt, published } = this.saved;
+    if (published) return lookupAt;
+    return Math.min(lookupAt ?? Infinity, Date.now() + PUBLISH_RETRY_MS);
   }
 
   // Does what is due, and can run again at any time.

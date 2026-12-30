@@ -407,8 +407,12 @@ export class CallJob extends DurableObject<Env> {
       // Twilio can place a call even when the dial request fails.
       else await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
       await this.save();
-      // A finished job has no alarm left, so set one in case settling fails.
-      if (this.job.status === "done") await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+      // In case settling fails. Never later than it already is, because the alarm may be there for the recording or the costs.
+      if (this.job.status === "done") {
+        const retryAt = Date.now() + CHECK_MS;
+        const alarm = await this.ctx.storage.getAlarm();
+        if (alarm === null || retryAt < alarm) await this.ctx.storage.setAlarm(retryAt);
+      }
       await this.settle();
       return;
     }

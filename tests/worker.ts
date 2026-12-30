@@ -119,6 +119,17 @@ export class Registry extends RealRegistry {
     super.settle(id, minutes);
   }
 
+  private failCosts = false;
+
+  failCost(on: boolean) {
+    this.failCosts = on;
+  }
+
+  setCost(...args: Parameters<RealRegistry["setCost"]>) {
+    if (this.failCosts) throw new Error("test cost failure");
+    super.setCost(...args);
+  }
+
   age(id: string, ms: number) {
     this.ctx.storage.sql.exec(`UPDATE jobs SET created_at = created_at - ? WHERE id = ?`, ms, id);
   }
