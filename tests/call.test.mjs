@@ -447,6 +447,39 @@ test("ending the call again after the hangup started keeps the outcome and hangs
   assert.equal(c.xaiHangups, 1);
 });
 
+// ---- Joining ----
+
+test("the log times the answer, the voice session and the first audio once each", async () => {
+  const c = await w.call();
+  await c.connect();
+  await c.twilio("in-progress");
+  for (let i = 0; i < 2; i++) {
+    c.voice({ type: "session.updated", session: {} });
+    c.voice({ type: "input_audio_buffer.speech_started" });
+    c.voice({ type: "output_audio_buffer.started" });
+  }
+  await c.say("Hello?");
+  const timed = (await c.events()).filter((e) => e.type === "debug" && e.data.timing);
+  assert.deepEqual(timed.map((e) => e.data.timing), ["answered", "voice_session_ready", "first_speech_heard", "first_audio_played"]);
+  assert.equal(timed[0].data.ms_since_answer, 0);
+  for (const e of timed) assert.ok(e.data.ms_since_answer >= 0 && e.data.ms_since_answer < 10_000);
+});
+
+test("the voice session is timed even if xAI joins before Twilio reports the answer", async () => {
+  const c = await w.call();
+  await c.sipLeg(c.xaiCallId, "X-Job-Id");
+  await until("the voice session", () => c.ws);
+  c.voice({ type: "session.updated", session: {} });
+  const ready = await until("the timing", async () => (await c.events()).find((e) => e.data.timing === "voice_session_ready"));
+  assert.equal(ready.data.ms_since_answer, null);
+});
+
+test("the caller is told to give its name and reason once if it joins partway through call screening", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Call screening.*join partway.*haven't given your name and reason, give them once/);
+});
+
 // ---- Goodbyes ----
 
 const endCall = (c, args) => c.tool("end_call", JSON.stringify({ outcome: "done", other_side: "person", notes: "Ordered.", ...args }));

@@ -107,6 +107,7 @@ export class CallJob extends DurableObject<Env> {
   pressesByPrompt = new Map<string, number>();
   waiters = new Set<() => void>();
   seenTypes = new Set<string>();
+  timed = new Set<string>();
   finalizing: Promise<void> | null = null;
   // What the agent has said so far in its current turn.
   partial = "";
@@ -163,6 +164,14 @@ export class CallJob extends DurableObject<Env> {
     if (type !== "debug") this.live.send({ type: "event", event: readable({ seq, at, type, data }) });
     for (const wake of this.waiters) wake();
     this.waiters.clear();
+  }
+
+  // Shows how much of a greeting the caller may have missed. "Answered" is when Twilio's callback arrived.
+  private time(timing: "answered" | "voice_session_ready" | "first_speech_heard" | "first_audio_played") {
+    if (this.timed.has(timing)) return;
+    this.timed.add(timing);
+    const answeredAt = this.job?.answeredAt;
+    this.emit("debug", { timing, ms_since_answer: answeredAt ? Date.now() - answeredAt : null });
   }
 
   private get over() {
@@ -323,7 +332,10 @@ export class CallJob extends DurableObject<Env> {
     this.job.twilioStatus = s;
     if (s === "ringing" && this.job.status === "dialing") this.setStatus("ringing");
     else if (s === "in-progress") {
-      this.job.answeredAt ??= Date.now();
+      if (!this.job.answeredAt) {
+        this.job.answeredAt = Date.now();
+        this.time("answered");
+      }
       this.setStatus("connected");
       this.live.answered();
       if (this.job.phoneEnded) {
@@ -343,15 +355,16 @@ export class CallJob extends DurableObject<Env> {
   async attach(callId: string, role: "agent" | "sim", sipHeaders: string[]): Promise<{ ok: true } | { error: string }> {
     if (!this.job || this.over) return { error: "no live job" };
     if (role === "agent" ? this.agent || this.joining : this.sim || this.simJoining) return { error: "already attached" };
-    this.emit("debug", { sip_leg: role, sip_headers: sipHeaders });
     if (role === "agent") this.job.xaiCallId = callId;
     else this.job.simCallId = callId;
     if (role === "agent") this.joining = true;
     else this.simJoining = true;
     let ws: WebSocket;
     try {
-      await this.save();
-      ws = await this.openVoice(callId);
+      // Before any write: requests wait until earlier writes are stored, and the callee may already be talking.
+      const opening = this.openVoice(callId);
+      this.emit("debug", { sip_leg: role, sip_headers: sipHeaders });
+      [ws] = await Promise.all([opening, this.save()]);
     } catch (err) {
       this.emit("error", { message: `xAI realtime connect failed (${role}): ${String(err)}` });
       this.ending = true;
@@ -543,6 +556,9 @@ export class CallJob extends DurableObject<Env> {
     // Events still buffered after the call ended were never heard by anyone.
     if (!this.job || this.over) return;
     switch (e.type) {
+      case "session.updated":
+        this.time("voice_session_ready");
+        break;
       case "response.created":
         this.responseActive = true;
         this.responseStartedAt = Date.now();
@@ -569,6 +585,7 @@ export class CallJob extends DurableObject<Env> {
       }
       case "output_audio_buffer.started":
         this.audioPlaying = true;
+        this.time("first_audio_played");
         break;
       case "output_audio_buffer.stopped":
       case "output_audio_buffer.cleared":
@@ -597,6 +614,7 @@ export class CallJob extends DurableObject<Env> {
       }
       case "input_audio_buffer.speech_started":
         this.setSpeaking(true);
+        this.time("first_speech_heard");
         this.heardSinceQuiet = true;
         // xAI answers their speech by itself, and that turn can say the goodbye.
         this.goodbyeDue = false;

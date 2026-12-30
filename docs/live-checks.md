@@ -22,6 +22,12 @@ Nobody is dialed. Expect these in every check:
 
 The transcript can miss the start of the other side's first line, because the caller joins the call only after the other side answers. That alone isn't a failed check.
 
+To see how long the caller took to join, add `--verbose` and find the `debug` lines with `timing`. `ms_since_answer` counts from when Twilio's answer callback reached the Worker:
+
+- `voice_session_ready`: xAI accepted the caller's settings.
+- `first_speech_heard`: xAI first detected speech from the other side.
+- `first_audio_played`: the caller's first words started to play.
+
 ### Sentence fragments
 
 ```sh
@@ -67,6 +73,14 @@ phonecall call --watch --for Robin --brief "Ask Jamie if dinner on Friday still 
 ```
 
 Expected: the caller answers the recording in one short sentence, then stays quiet. When Jamie joins, its first sentence says that it is an AI assistant calling for Robin, although Jamie has already answered the question. It says a short goodbye before it hangs up.
+
+### Call screening, joined partway
+
+```sh
+phonecall call --watch --verbose --for Robin --brief "Ask Jamie if dinner on Friday still works." --simulate "You are a call screening recording that is almost over. Say only: Thanks, please stay on the line. Then call stay_quiet with seconds 20. Then become Jamie, a person, and say: Hello?"
+```
+
+Expected: the caller gives its name and reason once, although the recording didn't ask, then stays quiet. When Jamie joins, it introduces itself again.
 
 ### Call screening, declined
 
