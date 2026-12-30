@@ -447,6 +447,15 @@ phonecall call +14155550123 --watch --record --no-listen --for Robin --brief "As
 7. Tap **Keep**. Expected: the page says that the recording is kept until you delete it.
 8. Tap **Delete**, then confirm. Expected: the player goes away, and the transcript and the report stay.
 
+### What a call cost
+
+Wait an hour after any answered call of at least two minutes, then open its page.
+
+1. Compare the two Twilio legs with the call's prices in the Twilio Console. Expected: they match exactly.
+2. Compare **Copy of the audio** with the Media Streams usage in the Twilio Console for a day with only that call. Expected: the same number of minutes.
+3. Compare the voice lines with xAI's usage page for that day. xAI's docs don't settle how it bills silence, part minutes, text inputs or telephony over SIP, so a difference here means that `src/prices.ts` or `src/costs.ts` needs a change.
+4. Run `phonecall report <job>` and look at `voiceUsage`. If it isn't empty, check whether its numbers grow over the call or start again with each response.
+
 ### Background speech
 
 Pick up on speakerphone. Talk to someone else in the room for 10 seconds, then ask the caller a question.

@@ -53,7 +53,7 @@ test("a call moves from dialing to a saved done state with a report", async () =
   assert.equal(stored.status, "done");
   assert.equal(stored.durationSec, 42);
   assert.equal(await w.listed(c.id), "done");
-  assert.equal(await c.stub.alarmAt(), null);
+  await until("no alarm", async () => (await c.stub.alarmAt()) === null);
 });
 
 test("a finished call is still done after the object restarts", async () => {

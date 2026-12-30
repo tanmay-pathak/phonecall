@@ -63,6 +63,7 @@ test("nothing works without a valid session", async () => {
       ["GET", "/app/calls"],
       ["POST", `/app/calls/${c.id}/hangup`],
       ["POST", `/app/calls/${c.id}/reply`],
+      ["GET", `/app/calls/${c.id}/costs`],
       ["GET", `/app/calls/${c.id}/recording`],
       ["DELETE", `/app/calls/${c.id}/recording`],
       ["POST", `/app/calls/${c.id}/keep-recording`],
@@ -154,7 +155,7 @@ test("the list has the calls, and an unknown call says so", async () => {
   const c = await liveCall();
   const rows = await (await w.browse("GET", "/app/calls", { cookie })).json();
   assert.equal(rows[0].id, c.id);
-  assert.deepEqual(Object.keys(rows[0]), ["id", "to", "brief", "status", "created_at"]);
+  assert.deepEqual(Object.keys(rows[0]), ["id", "to", "brief", "status", "created_at", "cost"]);
   const s = await events({ id: "job_missing" });
   await until("the socket to close", () => s.closed === 4004);
 });
