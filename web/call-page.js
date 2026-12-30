@@ -1,6 +1,7 @@
 import { briefControl, hangupControl, listenControl, questionCards, reportSection, transcript } from "./call-controls.js";
 import { clock, duration, exchange, note, phone, statusText } from "./call-text.js";
 import { h, setText } from "./dom.js";
+import { recordingControl, recordingNow } from "./recording-control.js";
 
 // The call page. The transcript reads like a script, and the controls stay within reach of a thumb.
 /** @param {HTMLElement} root @param {import("./call-controls.js").CallContext} ctx */
@@ -19,6 +20,8 @@ export function callPage(root, ctx) {
   const questions = questionCards(ctx);
   const hangup = hangupControl(ctx);
   const report = reportSection(ctx);
+  const recording = recordingControl(ctx);
+  const live = recordingNow(ctx);
   const script = transcript(ctx, (e, before) => {
     const agent = state.call?.agentName ?? "";
     const at = h("time", { dateTime: new Date(e.at).toISOString() }, clock(e.at));
@@ -33,7 +36,7 @@ export function callPage(root, ctx) {
     return text ? h("li", { className: `note ${e.type}` }, h("p", {}, text), at) : null;
   });
 
-  const dock = h("div", { className: "dock" }, questions.el, h("div", { className: "dock-row" }, listen.el, levels));
+  const dock = h("div", { className: "dock" }, questions.el, live.el, h("div", { className: "dock-row" }, listen.el, levels));
   // The brief and the button to the latest line have to stay clear of it, and a question makes it taller.
   new ResizeObserver(() => root.style.setProperty("--dock", `${dock.offsetHeight}px`)).observe(dock);
 
@@ -51,7 +54,7 @@ export function callPage(root, ctx) {
         brief.el,
         hangup.el,
       ),
-      h("div", { className: "call-body" }, report.el, script.el),
+      h("div", { className: "call-body" }, report.el, recording.el, script.el),
       dock,
     ),
   );
@@ -66,7 +69,7 @@ export function callPage(root, ctx) {
     root.dataset.status = call.status;
     levels.hidden = player.state !== "playing" && player.state !== "muted";
     setText(offline, ctx.connection() === "retrying" ? "Connection lost. Reconnecting, and nothing will be missed." : "");
-    for (const part of [brief, report, script, questions, listen, hangup]) part.update();
+    for (const part of [brief, report, recording, script, questions, live, listen, hangup]) part.update();
     tick();
   }
 

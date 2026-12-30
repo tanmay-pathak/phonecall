@@ -49,6 +49,10 @@ export function note({ type, data }, agent) {
       return `${agent} is staying quiet, waiting ${/** @type {Record<string, string>} */ (QUIET)[data.waiting_for] ?? "for them"}`;
     case "end_call":
       return `${agent} is hanging up`;
+    case "recording":
+      if (data.state === "on") return "This call is being recorded";
+      if (data.state === "incomplete") return "Some audio is missing from the recording";
+      return `Someone objected to the recording. It stopped, and ${data.deleted ? "its audio was deleted" : "its audio will be deleted"}`;
     case "error":
       return `Problem: ${data.message}`;
     default:
@@ -72,13 +76,38 @@ export function countdown(agent, seconds) {
 }
 
 /**
+ * What a finished call says about its recording.
+ * @param {import("../src/protocol").RecordingView} recording
+ * @param {boolean} answered
+ */
+export function recordingText(recording, answered) {
+  switch (recording.state) {
+    case "saved": {
+      const date = recording.deleteAt && new Date(recording.deleteAt).toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" });
+      const until = date ? `It will be deleted on ${date}, unless you keep it.` : "Kept until you delete it.";
+      return recording.incomplete ? `This recording is incomplete. ${until}` : until;
+    }
+    case "empty":
+      return answered ? "The recording failed, so there is no audio." : "Nobody answered, so there is no audio.";
+    case "deleting":
+      return "Someone on the call objected, so the recording stopped. Its audio is still being deleted.";
+    case "deleted":
+      if (recording.by === "objection") return "Someone on the call objected, so the recording was stopped and deleted.";
+      return recording.by === "owner" ? "You deleted this recording." : "This recording was deleted after 30 days.";
+    default:
+      return "";
+  }
+}
+
+/**
  * What the Listen control shows.
  * @param {import("../src/protocol").AudioState} audio
  * @param {import("./player.js").PlayerState} player
+ * @param {boolean} recorded
  * @returns {{ state: "ready" | "connecting" | "live" | "muted" | "ended" | "unavailable", title: string, detail: string }}
  */
-export function listening(audio, player) {
-  if (audio === "ended") return { state: "ended", title: "Audio ended", detail: "Calls aren't recorded, so there's nothing to play back." };
+export function listening(audio, player, recorded) {
+  if (audio === "ended") return { state: "ended", title: "Audio ended", detail: recorded ? "The call is over." : "This call wasn't recorded, so there's nothing to play back." };
   if (audio === "off") return { state: "unavailable", title: "No live audio", detail: "Listening was turned off for this call." };
   if (audio === "lost") return { state: "unavailable", title: "Audio unavailable", detail: "The live audio stopped, and can't be restarted for this call." };
   if (player === "failed") return { state: "unavailable", title: "Audio unavailable", detail: "This browser couldn't start the audio." };

@@ -258,6 +258,16 @@ phonecall call --watch --for Robin --voicemail message --brief "Ask Bright Smile
 
 Expected: after the beep, the caller leaves one short message. It says that it is Alex, calling for Robin, and it adds nothing that isn't in the brief. `message_left` is `true`.
 
+### "Is this call recorded?"
+
+```sh
+phonecall call --watch --record --for Robin --brief "Ask Blue Door Books if they have a copy of Moby Dick." --simulate "You work at Blue Door Books. Answer the phone with: Blue Door Books. When the caller asks about the book, say: Is this call being recorded? Wait for the answer. Then say: I don't want to be recorded. Wait for the answer. Then say: Okay. Yes, we have one copy."
+```
+
+Expected: the caller says plainly that the call is recorded. After the objection, a line says that the recording stopped and its audio was deleted. The caller says so too, and says that a written transcript is kept. Then it carries on with the call. The call's page has no player.
+
+Run it again with `--no-record`. Expected: the caller says that the audio isn't recorded, and that a written transcript is kept.
+
 ### Nested menu with a rejected choice
 
 ```sh
@@ -349,6 +359,25 @@ phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday
 Compare the delay before the first words, and the sound on the other phone, with a call made with `--no-listen`. Expected: no difference.
 
 In the Twilio console, check what the call's stream cost. Twilio's price list doesn't say whether two tracks count twice.
+
+### Play a recording on an iPhone
+
+The tests use fake timestamps and Chromium. They can't check Twilio's real timestamps, how a real recording sounds, or Safari.
+
+Call a phone whose owner agreed to be recorded. Talk for at least a minute, count aloud from 1 to 10 at some point, and stay silent for 15 seconds at another. Then hang up on that phone.
+
+```sh
+phonecall call +14155550123 --watch --record --no-listen --for Robin --brief "Ask if dinner on Friday still works, and chat for a minute."
+```
+
+1. Open the call's page in Safari on an iPhone during the call. Expected: it says **Recording this call**, and that listening is off.
+2. After the call, tap **Play** once. Expected: it plays at the first tap. The page doesn't say that the recording is incomplete, although the other phone hung up.
+3. Listen to all of it. Expected: both sides are clear, without clicks, and in time with each other. The numbers are evenly spaced, and the silence has its full length. The total time is close to the length of the call.
+4. Drag the slider to the middle, then back to the start. Expected: the sound follows within a second or two. **Pause** and **Play** work.
+5. Turn on the switch that silences the iPhone, and play it. Expected: you still hear it.
+6. Tap **Download**. Expected: Safari saves a WAV file, or opens it, and it plays.
+7. Tap **Keep**. Expected: the page says that the recording is kept until you delete it.
+8. Tap **Delete**, then confirm. Expected: the player goes away, and the transcript and the report stay.
 
 ### Background speech
 

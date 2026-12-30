@@ -20,7 +20,7 @@ const REPORT = {
 const summary = () => Response.json({ choices: [{ message: { content: JSON.stringify(REPORT) } }] });
 
 export async function startCall(w, to = "+14155550123", brief = BRIEF, answerTimeout = 60) {
-  return w.call({ summary }, { to, brief, for: "Robin", answer_timeout: answerTimeout });
+  return w.call({ summary }, { to, brief, for: "Robin", answer_timeout: answerTimeout, record: true });
 }
 
 const agent = async (c, text, ms = 5000) => {

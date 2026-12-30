@@ -10,6 +10,9 @@ import { h, setText } from "./dom.js";
  * @property {() => "connecting" | "open" | "retrying" | "closed"} connection
  * @property {(id: string, answer: string) => Promise<void>} reply
  * @property {() => Promise<void>} hangup
+ * @property {() => Promise<void>} keepRecording
+ * @property {() => Promise<void>} deleteRecording
+ * @property {() => Promise<void>} playbackFailed
  * @typedef {{ el: HTMLElement, update: () => void }} Part
  */
 
@@ -28,7 +31,7 @@ export function listenControl({ state, player }) {
   }
 
   function update() {
-    const view = listening(state.audio, player.state);
+    const view = listening(state.audio, player.state, !!state.call && state.call.recording.state !== "off");
     el.dataset.state = view.state;
     setText(title, view.title);
     setText(detail, view.detail);

@@ -1,4 +1,5 @@
 import { job, registry } from "./jobs";
+import type { RecordingView } from "./protocol";
 import type { Env } from "./types";
 import { hmac, safeEqual } from "./verify";
 
@@ -72,6 +73,12 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
       const result = await job(env, id).hangup();
       return "error" in result ? error("unknown call", 404) : ok();
     }
+    case "GET calls/:id/recording":
+      return job(env, id).fetch("https://call/recording", { headers: rangeHeaders(req, { "X-Session": session }) });
+    case "DELETE calls/:id/recording":
+      return recordingResult(await job(env, id).deleteRecording());
+    case "POST calls/:id/keep-recording":
+      return recordingResult(await job(env, id).keepRecording());
     case "SOCKET calls/:id/events":
     case "SOCKET calls/:id/audio": {
       const after = Number(url.searchParams.get("after") ?? 0);
@@ -82,6 +89,17 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
       return error("not found", 404);
   }
 }
+
+function rangeHeaders(req: Request, headers: Record<string, string>) {
+  for (const name of ["Range", "If-Range"]) {
+    const value = req.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  return headers;
+}
+
+const recordingResult = (result: RecordingView | { error: string; status: number }) =>
+  "error" in result ? error(result.error, result.status) : Response.json(result, { headers: { "Cache-Control": "no-store" } });
 
 async function signIn(req: Request, env: Env): Promise<Response> {
   const { token } = await body(req);
@@ -120,6 +138,7 @@ function securityHeaders(url: URL): Record<string, string> {
       "script-src 'self'",
       "style-src 'self'",
       "img-src 'self'",
+      "media-src 'self'",
       `connect-src 'self' ${sockets}`,
       "base-uri 'none'",
       "form-action 'none'",
