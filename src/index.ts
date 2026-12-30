@@ -71,7 +71,10 @@ export default {
       const result = await stub.reply(question_id, answer, "api");
       return json(result, "error" in result ? 400 : 200);
     }
-    if (b === "hangup" && req.method === "POST") return json(await stub.hangup());
+    if (b === "hangup" && req.method === "POST") {
+      const result = await stub.hangup();
+      return json(result, "error" in result ? result.status : 200);
+    }
     return new Response("not found", { status: 404 });
   },
 } satisfies ExportedHandler<Env>;

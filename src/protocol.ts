@@ -10,7 +10,7 @@
 //   DELETE /app/sessions           signs every browser out -> 204
 //   GET    /app/calls              CallRow[], newest first
 //   POST   /app/calls/:id/reply    { question_id, answer } -> { delivered: boolean }, 409 if it is already answered
-//   POST   /app/calls/:id/hangup   -> 204
+//   POST   /app/calls/:id/hangup   -> 204, 502 if the phone network didn't accept it. Safe to repeat
 //   GET    /app/calls/:id/recording        the call's audio as a WAV file. Answers Range requests
 //   DELETE /app/calls/:id/recording        deletes the audio -> RecordingView
 //   POST   /app/calls/:id/keep-recording   never deletes it by itself -> RecordingView

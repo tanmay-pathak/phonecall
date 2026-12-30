@@ -1062,10 +1062,46 @@ test("the agent's note reaches the report if they hang up before the goodbye", a
   assert.match(report.summary, /Open until six/);
 });
 
+for (const state of ["dialing", "ringing", "answered but not joined", "connected"]) {
+  test(`hanging up a call that is ${state} ends it, and doing it again is safe`, async () => {
+    const c = await w.call();
+    if (state === "ringing") await c.twilio("ringing");
+    if (state === "answered but not joined") await c.twilio("in-progress");
+    if (state === "connected") await c.connect();
+    const hangup = () => w.mcp("phonecall_hangup", { job_id: c.id });
+    assert.deepEqual(await Promise.all([hangup(), hangup()]), [{ ok: true }, { ok: true }]);
+    const once = [state === "connected" ? 1 : 0, { connected: [], "answered but not joined": ["completed"] }[state] ?? ["canceled"]];
+    assert.deepEqual([c.xaiHangups, c.phoneHangups], once);
+    await c.twilio(state === "dialing" || state === "ringing" ? "canceled" : "completed");
+    await c.done();
+    assert.deepEqual(await hangup(), { ok: true });
+    assert.deepEqual([c.xaiHangups, c.phoneHangups], once);
+  });
+}
+
+test("hanging up before Twilio has answered the dial request ends the call once it does", async () => {
+  let dialed;
+  const answered = new Promise((resolve) => (dialed = resolve));
+  let id;
+  const starting = w.call({
+    dial: async (c) => {
+      id = c.id;
+      await answered;
+      return status(201, { sid: c.sid })();
+    },
+  });
+  await until("the dial request", () => id);
+  assert.deepEqual(await w.mcp("phonecall_hangup", { job_id: id }), { ok: true });
+  dialed();
+  const c = await starting;
+  await until("the phone hangup", () => c.phoneHangups.length);
+  assert.deepEqual(c.phoneHangups, ["canceled"]);
+});
+
 test("failed hangup requests are recorded, and the phone leg is still ended", async () => {
   const c = await w.call({ xaiHangup: status(500), phoneHangup: status(503) });
   await c.connect();
-  await w.mcp("phonecall_hangup", { job_id: c.id });
+  assert.match((await w.mcp("phonecall_hangup", { job_id: c.id })).error, /didn't accept it/);
   assert.deepEqual(c.phoneHangups, ["completed"]);
   const errors = (await c.errors()).join();
   assert.match(errors, /xAI.*500/);

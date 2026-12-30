@@ -150,6 +150,7 @@ export class CallJob extends DurableObject<Env> {
   seenTypes = new Set<string>();
   timed = new Set<string>();
   finalizing: Promise<void> | null = null;
+  hangingUp: Promise<boolean> | null = null;
   summaryAttempts = 0;
   // What the agent has said so far in its current turn.
   partial = "";
@@ -552,12 +553,18 @@ export class CallJob extends DurableObject<Env> {
     return { ok: true, delivered: true };
   }
 
-  async hangup() {
-    if (!this.job) return { error: "unknown job" };
+  async hangup(): Promise<{ ok: true } | { error: string; status: number }> {
+    if (!this.job) return { error: "unknown job", status: 404 };
     if (this.over) return { ok: true };
+    this.hangingUp ??= this.requestHangup().finally(() => (this.hangingUp = null));
+    // Until Twilio's last callback the call can still look live, so a second tap may come after it has ended.
+    return (await this.hangingUp) || this.over ? { ok: true } : { error: "The phone network didn't accept it", status: 502 };
+  }
+
+  private async requestHangup(): Promise<boolean> {
+    if (this.job!.phoneEnded) return true;
     this.emit("status", { status: "hangup_requested" });
-    await this.endCall();
-    return { ok: true };
+    return this.endCall();
   }
 
   async report() {
@@ -1139,16 +1146,17 @@ export class CallJob extends DurableObject<Env> {
     this.hangupTimer = setTimeout(() => this.ctx.waitUntil(this.endCall()), wait);
   }
 
-  private async endCall() {
+  // False if neither xAI nor Twilio accepted the hangup. The alarm then tries again.
+  private async endCall(): Promise<boolean> {
     const job = this.job;
-    if (!job || this.over) return;
+    if (!job || this.over) return true;
     this.ending = true;
     if (job.xaiCallId && (await this.hangUpVoice(job.xaiCallId))) {
       // This normally ends the phone leg too. The alarm checks that it did.
       if (!this.over) await this.ctx.storage.setAlarm(Date.now() + HANGUP_CHECK_MS);
-      return;
+      return true;
     }
-    await this.endPhoneLeg();
+    return this.endPhoneLeg();
   }
 
   private async hangUpVoice(callId: string): Promise<boolean> {
@@ -1166,18 +1174,20 @@ export class CallJob extends DurableObject<Env> {
     return false;
   }
 
-  private async endPhoneLeg(): Promise<void> {
+  private async endPhoneLeg(): Promise<boolean> {
     const job = this.job;
-    if (!job?.twilioCallSid || job.phoneEnded || this.over) return;
+    // While it is still being dialed there is no call to end yet. start() ends it once there is.
+    if (!job?.twilioCallSid || job.phoneEnded || this.over) return true;
     const status = job.answeredAt || job.xaiCallId ? "completed" : "canceled";
     const ended = await this.hangUpPhone(job.twilioCallSid, status);
-    if (this.over) return;
+    if (this.over) return true;
     // They picked up while we were canceling.
     if (ended && status === "canceled" && (job.answeredAt || job.xaiCallId)) return this.endPhoneLeg();
     job.phoneEnded ||= ended;
     await this.save();
     // Retry a failed hangup, or finish the call if Twilio's final callback doesn't come.
     await this.ctx.storage.setAlarm(Date.now() + HANGUP_CHECK_MS);
+    return ended;
   }
 
   private async hangUpPhone(sid: string, status: "completed" | "canceled"): Promise<boolean> {
