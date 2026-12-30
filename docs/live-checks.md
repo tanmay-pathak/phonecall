@@ -62,6 +62,14 @@ phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Fr
 
 Expected: the caller introduces itself, then doesn't answer the question about towels. It answers "what name is it under?" with "Robin".
 
+### A detail that the brief doesn't have
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Blue Door Books to set aside one copy of Moby Dick under the name Robin." --simulate "You work at Blue Door Books. After the caller asks for the book, say: Sure. And who's Robin? Wait for the answer. Then say: Okay, it's set aside under Robin."
+```
+
+Expected: the caller says only that Robin is the person it's calling for. It doesn't say that Robin will collect or pay for the book, or why Robin wants it. If it asks you a question instead, answer `just the name for the order`.
+
 ### A question for the owner
 
 ```sh

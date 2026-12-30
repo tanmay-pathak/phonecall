@@ -627,6 +627,12 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
   assert.match(description("end_call"), /With a person, say a short goodbye in the same turn, or nothing if you've already said it/);
 });
 
+test("the caller is told not to fill gaps in the brief with likely details", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*Don't fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
+});
+
 test("the caller is told to ask its owner directly, and to act on an instruction instead of reading it out", async () => {
   const c = await w.call();
   await c.connect();
