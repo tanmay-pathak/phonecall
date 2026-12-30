@@ -404,6 +404,30 @@ test("the agent saying goodbye hangs up once", async () => {
   assert.deepEqual(await c.errors(), []);
 });
 
+test("the hangup waits until the agent's last words have played", async () => {
+  const c = await w.call();
+  await c.connect();
+  c.voice({ type: "output_audio_buffer.started" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Call 415-555-0123." });
+  c.tool("end_call", JSON.stringify({ outcome: "voicemail", notes: "", message_left: true }));
+  c.voice({ type: "response.done" });
+  await pause(400);
+  assert.equal(c.xaiHangups, 0);
+  c.voice({ type: "output_audio_buffer.stopped" });
+  await until("the voice hangup", () => c.xaiHangups, 300);
+  await pause(1000);
+  assert.equal(c.xaiHangups, 1);
+});
+
+test("the call still ends if xAI never says that playback finished", async () => {
+  const c = await w.call();
+  await c.connect();
+  c.voice({ type: "output_audio_buffer.started" });
+  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "" }));
+  c.voice({ type: "response.done" });
+  await until("the voice hangup", () => c.xaiHangups);
+});
+
 test("ending the call twice keeps the first outcome and hangs up once", async () => {
   const c = await w.call({ summary: status(500) });
   await c.connect();

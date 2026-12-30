@@ -5,6 +5,8 @@ import type { Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
 // Rough speaking rate, used to wait for the goodbye to finish playing before hanging up.
 const MS_PER_CHAR = 70;
+// How far past that estimate to wait for xAI to report that playback finished.
+const PLAYBACK_GRACE_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SUMMARY_TIMEOUT_MS = 30_000;
 // While a call is live, the alarm checks this often that someone is still talking to the callee.
@@ -71,6 +73,7 @@ export class CallJob extends DurableObject<Env> {
   userSpeaking = false;
   responseStartedAt = 0;
   audioEndsAt = 0;
+  audioPlaying = false;
   hangupPending = false;
   hangupTimer: ReturnType<typeof setTimeout> | null = null;
   // The call should be over by now: a hangup was sent, or the voice session is gone.
@@ -465,6 +468,19 @@ export class CallJob extends DurableObject<Env> {
         this.audioEndsAt = Math.max(this.audioEndsAt, this.responseStartedAt + text.length * MS_PER_CHAR);
         break;
       }
+      case "output_audio_buffer.started":
+        this.audioPlaying = true;
+        break;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared":
+        this.audioPlaying = false;
+        this.audioEndsAt = Date.now();
+        if (this.hangupTimer && !this.ending) {
+          clearTimeout(this.hangupTimer);
+          this.hangupTimer = null;
+          this.scheduleHangup();
+        }
+        break;
       case "conversation.item.added": {
         // xAI puts the caller's transcript on the committed user item; there is no separate transcription event.
         const item = e.item ?? {};
@@ -625,7 +641,8 @@ export class CallJob extends DurableObject<Env> {
 
   private scheduleHangup() {
     if (this.hangupTimer) return;
-    const wait = Math.max(this.audioEndsAt - Date.now(), 0) + 1200;
+    // Digits take far longer to say than the estimate, so a callback number could be cut off.
+    const wait = Math.max(this.audioEndsAt - Date.now(), 0) + (this.audioPlaying ? PLAYBACK_GRACE_MS : 1200);
     this.hangupTimer = setTimeout(() => this.ctx.waitUntil(this.endCall()), wait);
   }
 
