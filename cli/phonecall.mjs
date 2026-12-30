@@ -18,8 +18,6 @@ const HELP = `phonecall: have a voice agent make a phone call for you
 call options
   --brief <text> | --brief-file <path>   goal, facts it may share, limits, what counts as done
   --for <name>             who the call is for (default: the server's PRINCIPAL_NAME)
-  --as <name>              name the caller gives (default: Sam)
-  --voice <id>             eve, ara, rex, sal or leo (default: eve)
   --max-minutes <n>        hard limit on call length (default 10)
   --answer-timeout <sec>   how long the caller waits for a reply to a question (default 60)
   --voicemail <action>     hangup, or message to leave one (default: hangup, unless the brief asks for a message)
@@ -117,6 +115,7 @@ const { values: opt, positionals: pos } = parseArgs({
     brief: { type: "string" },
     "brief-file": { type: "string" },
     for: { type: "string" },
+    // No longer supported. Still accepted, so that older scripts work, and sent so that the Worker says it ignored them.
     as: { type: "string" },
     voice: { type: "string" },
     "max-minutes": { type: "string" },
@@ -140,7 +139,7 @@ switch (cmd) {
       to: pos[0],
       brief,
       principal: opt.for,
-      agent_name: opt.as,
+      as: opt.as,
       voice: opt.voice,
       max_minutes: opt["max-minutes"] ? Number(opt["max-minutes"]) : undefined,
       answer_timeout: opt["answer-timeout"] ? Number(opt["answer-timeout"]) : undefined,
@@ -149,6 +148,7 @@ switch (cmd) {
       voicemail_message: opt["voicemail-message"],
       listen: opt.listen,
     });
+    if (r.note) console.error(`phonecall: ${r.note}`);
     const page = `${config().url}/calls/${r.job_id}`;
     if (opt.watch) {
       console.error(`job ${r.job_id}`);

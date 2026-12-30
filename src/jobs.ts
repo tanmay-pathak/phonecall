@@ -13,14 +13,20 @@ export interface StartRequest {
   to?: string;
   brief?: string;
   principal?: string;
-  agent_name?: string;
-  voice?: string;
   max_minutes?: number;
   answer_timeout?: number;
   simulate?: string;
   voicemail?: string;
   voicemail_message?: string;
   listen?: boolean;
+}
+
+// Older clients still send these. The caller's name and voice come only from the deployment's settings.
+const IGNORED = ["as", "agent_name", "voice"];
+
+function ignoredNote(input: object): string | undefined {
+  const sent = IGNORED.filter((field) => (input as Record<string, unknown>)[field] != null);
+  return sent.length ? `ignored ${sent.join(" and ")}: the caller's name and voice are the same on every call` : undefined;
 }
 
 function parseVoicemail({ voicemail: action, voicemail_message: text }: StartRequest): { voicemail?: Voicemail } | { error: string } {
@@ -32,7 +38,7 @@ function parseVoicemail({ voicemail: action, voicemail_message: text }: StartReq
   return { voicemail: { action: "message", text: text.trim() } };
 }
 
-export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string } | { error: string; status: number }> {
+export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; note?: string } | { error: string; status: number }> {
   const simulate = typeof input.simulate === "string" && input.simulate.trim() ? input.simulate.trim() : undefined;
   // A simulated call goes to xAI's SIP address and never to a phone number, so there is none to check.
   const refused = simulate ? null : refusedNumber(input.to);
@@ -52,15 +58,13 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
     brief: input.brief,
     origin,
     principal: input.principal,
-    agentName: input.agent_name,
-    voice: input.voice,
     maxMinutes: input.max_minutes,
     answerTimeoutSec: input.answer_timeout,
     simulate,
     voicemail: parsed.voicemail,
     listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
   });
-  return "error" in result ? { error: result.error, status: result.status ?? 502 } : { job_id: id };
+  return "error" in result ? { error: result.error, status: result.status ?? 502 } : { job_id: id, note: ignoredNote(input) };
 }
 
 // Waits until the agent has a question, the call is over, or the deadline passes.

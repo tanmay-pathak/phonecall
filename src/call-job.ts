@@ -35,8 +35,6 @@ export interface StartInput {
   brief: string;
   origin: string;
   principal?: string;
-  agentName?: string;
-  voice?: string;
   maxMinutes?: number;
   answerTimeoutSec?: number;
   simulate?: string;
@@ -263,8 +261,8 @@ export class CallJob extends DurableObject<Env> {
       to: input.to,
       brief: input.brief,
       principal: input.principal || env.PRINCIPAL_NAME || "",
-      agentName: input.agentName || env.AGENT_NAME || "Sam",
-      voice: input.voice || env.VOICE || "eve",
+      agentName: env.AGENT_NAME || "Alex",
+      voice: env.VOICE || "altair",
       maxMinutes: clamp(input.maxMinutes ?? 10, 1, 30),
       answerTimeoutSec: clamp(input.answerTimeoutSec ?? 60, 10, 300),
       simulate: input.simulate,

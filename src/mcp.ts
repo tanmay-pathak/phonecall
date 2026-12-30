@@ -18,8 +18,6 @@ const TOOLS = [
         to: { type: "string", description: "US or Canadian number to call in E.164 form, like +14155550100. Omit when simulating." },
         brief: { type: "string", description: "What to get done: goal, facts the caller may share, limits (what not to agree to), what counts as done." },
         for: { type: "string", description: "Who the call is on behalf of (defaults to the server's PRINCIPAL_NAME)." },
-        as: { type: "string", description: "Name the caller gives (default Sam)." },
-        voice: { type: "string", enum: ["eve", "ara", "rex", "sal", "leo"] },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
         voicemail: {
@@ -115,8 +113,8 @@ async function handle(msg: Rpc, env: Env, origin: string) {
 async function callTool(name: string, a: Record<string, any>, env: Env, origin: string): Promise<unknown> {
   switch (name) {
     case "phonecall_start": {
-      const r = await startJob(env, origin, { ...a, principal: a.for, agent_name: a.as });
-      return "error" in r ? { error: r.error } : { job_id: r.job_id, next: "Call phonecall_watch with this job_id." };
+      const r = await startJob(env, origin, { ...a, principal: a.for });
+      return "error" in r ? { error: r.error } : { job_id: r.job_id, note: r.note, next: "Call phonecall_watch with this job_id." };
     }
     case "phonecall_watch": {
       const timeout = Math.min(Math.max(Number(a.timeout_seconds ?? 45), 1), 50) * 1000;

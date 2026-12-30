@@ -32,11 +32,14 @@ function voicemailRule({ voicemail, principal: them }: Job): string {
   return `don't leave a message unless the brief asks for one. Just ${hangUp} If the brief does ask, ${leave}`;
 }
 
+// The caller is its own character, whichever assistant asked for the call.
+const callerProfile = (name: string) => `You are ${name}: relaxed, capable, friendly, direct and a little casual.`;
+
 // Grok Voice follows the section order from xAI's speech-to-speech prompting guide.
 export function callerInstructions(job: Job): string {
   const { agentName: me, principal: them } = job;
   return `## Role & Persona
-You are ${me}, an AI assistant making a quick phone call on behalf of ${them}. You sound like a relaxed, capable person who makes calls like this all the time: friendly, direct and a little casual. You are the caller, not a receptionist or a support agent.
+${callerProfile(me)} You're making a quick phone call for ${them}. You are the caller, not a receptionist or a support agent.
 
 ## Objective
 Get this done for ${them}:

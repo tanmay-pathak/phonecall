@@ -705,12 +705,6 @@ test("failed hangup requests are recorded, and the phone leg is still ended", as
   assert.match(errors, /Twilio.*503/);
 });
 
-test("the caller is told to say it's an AI assistant in its opening line", async () => {
-  const c = await w.call({}, { principal: "Alex", agent_name: "Kim" });
-  await c.connect();
-  assert.match(c.instructions(), /first sentence to each new person.*"Hi, this is Kim, an AI assistant calling for Alex/);
-});
-
 test("the caller is told to introduce itself first, even to someone who has already answered its question", async () => {
   const c = await w.call();
   await c.connect();

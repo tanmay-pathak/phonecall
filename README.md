@@ -121,8 +121,6 @@ The transcript works either way. Some places have rules about who may listen to 
 `call` also takes these options:
 
 - `--for` sets who the call is for.
-- `--as` sets the caller's name (default Sam).
-- `--voice` picks `eve`, `ara`, `rex`, `sal` or `leo`.
 - `--max-minutes` caps the call length (default 10). The call reserves this many minutes of the [daily limit](#calling-limits).
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
 - `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
@@ -190,7 +188,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 | `PHONECALL_TOKEN` | The bearer token for the API, CLI and MCP |
 | `SIP_USERNAME`, `SIP_PASSWORD`, `XAI_WEBHOOK_SECRET`, `SIM_NUMBER` | Created by setup for the xAI SIP connection |
 
-You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`, `on`). `MAX_SIMULTANEOUS_CALLS` and `DAILY_CALL_MINUTES` set the [calling limits](#calling-limits).
+You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Alex`, `altair`, `grok-4.7`, `on`). Every call uses the same caller name and voice, so a name or voice sent with a call is ignored, and the response says so. xAI lists the [voices](https://docs.grok.com/developers/model-capabilities/audio/voice). `MAX_SIMULTANEOUS_CALLS` and `DAILY_CALL_MINUTES` set the [calling limits](#calling-limits).
 
 Running `npm run setup` again replaces the xAI registration and SIP credentials. It makes a new API token unless `PHONECALL_TOKEN` is set in your environment. Run `npm run setup -- --no-sim` to skip the simulator number.
 
