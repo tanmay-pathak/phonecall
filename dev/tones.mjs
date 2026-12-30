@@ -16,6 +16,14 @@ function tone(hz, volume) {
 export const THEM_HZ = 440;
 export const AGENT_HZ = 1000;
 
+// Sends one side and then the other, `seconds` each, all at once.
+export function sendTones(stream, seconds) {
+  const sides = [["inbound", tone(THEM_HZ, 0.3)], ["outbound", tone(AGENT_HZ, 0.15)]];
+  sides.forEach(([track, sound], i) => {
+    for (let at = i * seconds * 1000; at < (i + 1) * seconds * 1000; at += 20) stream.media(track, at, sound(at));
+  });
+}
+
 // Plays both sides into a stream in real time. Returns a function that stops it.
 export function playTones(stream) {
   const them = tone(THEM_HZ, 0.3);

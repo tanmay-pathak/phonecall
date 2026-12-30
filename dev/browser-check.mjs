@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { TOKEN, until } from "../tests/fakes.mjs";
 import { ask, converse, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
-import { AGENT_HZ, THEM_HZ } from "./tones.mjs";
+import { AGENT_HZ, sendTones, THEM_HZ } from "./tones.mjs";
 
 const w = await startPreview();
 const browser = await chromium.launch({ args: ["--autoplay-policy=user-gesture-required"] });
@@ -163,6 +163,7 @@ try {
   step("signing out works, with no page errors, outside requests or token in a URL");
   await checkLayout();
   await checkBrief();
+  await checkRecording();
 } finally {
   await browser.close();
   await w.stop();
@@ -275,6 +276,123 @@ async function checkLayout() {
     stopAudio();
     assert.deepEqual(problems, []);
     step(`a question that runs out of time, or that the call outlives, is in the transcript as not answered`);
+  } finally {
+    await w.stop();
+  }
+}
+
+// A finished call can be played, searched, kept and deleted on a phone.
+async function checkRecording() {
+  const w = await startPreview();
+  const SIDE = 15;
+  try {
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const page = await phone.newPage();
+    page.on("pageerror", (e) => problems.push(e.message));
+    const signIn = async () => {
+      await page.getByLabel("Token").fill(TOKEN);
+      await page.getByRole("button", { name: "Sign in" }).tap();
+    };
+    const player = page.getByRole("region", { name: "Recording" });
+    const button = (name) => player.getByRole("button", { name, exact: true });
+
+    const plain = await w.call({}, { record: false });
+    await plain.connect();
+    await plain.say("Hello?");
+    await page.goto(`${w.url}calls/${plain.id}`);
+    await signIn();
+    await page.getByText("Not recording", { exact: true }).waitFor();
+    await plain.twilio("completed");
+    await page.getByRole("heading", { name: "Done" }).waitFor();
+    assert.equal(await player.count(), 0);
+    step("a call that isn't recorded says so, and has no player");
+
+    const c = await startCall(w);
+    await c.connect();
+    await c.say("Hello?");
+    await page.goto(`${w.url}calls/${c.id}`);
+    await page.getByText("Recording this call", { exact: true }).waitFor();
+    assert.equal(await player.count(), 0);
+    const stream = await c.openStream();
+    sendTones(stream, SIDE);
+    stream.send({ event: "stop" });
+    await until("the stream to close", () => stream.closed !== null);
+    // The first try to play it fails.
+    const file = (url) => url.pathname.endsWith("/recording");
+    await phone.route(file, (route) => route.abort());
+    await c.twilio("completed");
+    await player.waitFor();
+    assert.equal(await page.getByText("Recording this call", { exact: true }).isVisible(), false);
+    await button("Try again").waitFor();
+    await player.getByText("The recording can't be played.").waitFor();
+    await phone.unroute(file);
+
+    // Listens to what the audio element plays.
+    const audio = page.locator("audio");
+    const loudest = () =>
+      audio.evaluate(async (el, tones) => {
+        if (!globalThis.playing) {
+          const context = new AudioContext();
+          globalThis.playing = new AnalyserNode(context, { fftSize: 8192, smoothingTimeConstant: 0 });
+          context.createMediaElementSource(el).connect(globalThis.playing).connect(context.destination);
+        }
+        const { playing } = globalThis;
+        const bins = new Float32Array(playing.frequencyBinCount);
+        playing.getFloatFrequencyData(bins);
+        const at = (hz) => bins[Math.round((hz * playing.fftSize) / playing.context.sampleRate)];
+        const [first, second] = tones.map(at);
+        return Math.max(first, second) < -60 ? null : first > second + 30 ? tones[0] : second > first + 30 ? tones[1] : null;
+      }, [THEM_HZ, AGENT_HZ]);
+    const now = () => audio.evaluate((el) => el.currentTime);
+
+    await button("Try again").tap();
+    await button("Pause").waitFor();
+    await until("the recording to play", async () => (await now()) > 0.5);
+    await until("their side", async () => (await loudest()) === THEM_HZ);
+    assert.equal(await player.getByText("The recording can't be played.").count(), 0);
+    const seek = player.getByLabel("Position in the recording");
+    const bar = await seek.boundingBox();
+    await seek.tap({ position: { x: bar.width * 0.7, y: bar.height / 2 } });
+    await until("the new position", async () => (await now()) > SIDE + 3);
+    await until("the caller's side", async () => (await loudest()) === AGENT_HZ);
+    await button("Pause").tap();
+    await button("Play").waitFor();
+    const stopped = await now();
+    await page.waitForTimeout(300);
+    assert.equal(await now(), stopped);
+    await player.getByText(/^0:2\d \/ 0:30$/).waitFor();
+    step("a recording can be retried, played, searched and paused, and both sides are in it");
+
+    const controls = [button("Play"), seek, player.getByRole("link", { name: "Download" }), button("Keep"), button("Delete")];
+    for (const el of controls) {
+      const b = await el.boundingBox();
+      assert.ok(b.height >= 44 && b.width >= 44 && b.x >= 0 && b.x + b.width <= 390, `big enough for a thumb: ${JSON.stringify(b)}`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
+    const downloading = page.waitForEvent("download");
+    await player.getByRole("link", { name: "Download" }).tap();
+    assert.equal((await downloading).suggestedFilename(), `phonecall-${c.id}.wav`);
+
+    await player.getByText(/^It will be deleted on .+, unless you keep it\.$/).waitFor();
+    await button("Keep").tap();
+    await player.getByText("Kept until you delete it.").waitFor();
+    assert.equal(await button("Keep").count(), 0);
+
+    await phone.clearCookies();
+    await button("Delete").tap();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).tap();
+    await page.getByText("You were signed out.").waitFor();
+    await signIn();
+    await button("Delete").tap();
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).tap();
+    assert.ok(await button("Play").isVisible());
+    await button("Delete").tap();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).tap();
+    await player.getByText("You deleted this recording.").waitFor();
+    assert.equal(await button("Play").count(), 0);
+    assert.deepEqual(await c.stub.recordingRows(), []);
+    assert.deepEqual(problems, []);
+    step("a recording can be downloaded, kept, and deleted after a confirmation, and a signed-out page asks for the token");
   } finally {
     await w.stop();
   }

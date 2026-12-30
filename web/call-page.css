@@ -617,3 +617,15 @@
     bottom: 1.5rem;
   }
 }
+
+/* A short computer screen still has to fit a question, the recording line and the sound buttons. */
+@media (min-width: 900px) and (max-height: 800px) {
+  .dock-row {
+    padding: 0.6rem 0 0.75rem;
+  }
+
+  .question {
+    margin-bottom: 0.6rem;
+    padding-block: 0.9rem;
+  }
+}
