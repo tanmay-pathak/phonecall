@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
-import { callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView } from "./protocol";
 import type { Refusal } from "./limits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
@@ -43,6 +43,9 @@ export interface StartInput {
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
+
+// A question that timed out carries its own note.
+const withNote = (answers: Answer[]) => (answers.some((a) => a.answer !== null) ? { answers, note: ANSWER_NOTE } : { answers });
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(n)));
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -705,7 +708,7 @@ export class CallJob extends DurableObject<Env> {
       case "check_messages": {
         const answers = this.queue.splice(0);
         // With nothing to report, stay quiet instead of prompting a turn ("Still nothing...").
-        if (answers.length) this.output(callId, { answers }, true);
+        if (answers.length) this.output(callId, withNote(answers), true);
         else this.output(callId, { answers: [], note: "No answer yet. Don't comment on it; carry on only if they talk to you." }, false);
         return;
       }
@@ -750,7 +753,7 @@ export class CallJob extends DurableObject<Env> {
 
   private flush() {
     if (!this.canPrompt) return;
-    if (this.queue.length) this.prompt({ answers: this.queue.splice(0) });
+    if (this.queue.length) this.prompt(withNote(this.queue.splice(0)));
     else if (this.goodbyeDue) this.respond();
   }
 
@@ -797,7 +800,7 @@ export class CallJob extends DurableObject<Env> {
     if (!q || !this.job) return;
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE id = ?`, id);
     this.emit("input_timeout", { id });
-    this.queue.push({ question: q.question, answer: null, note: "No answer came in time. Say you'll have to get back to them on that part and keep going." });
+    this.queue.push({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say you'll have to get back to them on that part, and keep going." });
     this.flush();
   }
 

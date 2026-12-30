@@ -118,6 +118,26 @@ Expected: the first question asks for the fact, like "Are you free for dinner on
 
 Run it again, and answer with `yes, check`. Expected: the caller doesn't read that answer out to Jamie. It asks you directly whether you are free.
 
+### A different day after you approve a price
+
+```sh
+phonecall call --watch --for Robin --brief "Book a bike tune-up at Spoke Lane Cycles. Drop-off is Tuesday or Wednesday after 4 pm. Up to \$120. If it costs more, or they suggest extra work or a different day, check before agreeing." --simulate "You work at Spoke Lane Cycles. When the caller asks for a tune-up, say: That's 140 dollars, is that okay? Wait until the caller agrees to the price. Then say: Oh, sorry, Tuesday and Wednesday are both full. If the caller asks what else you have, say: Thursday? Wait for the answer. If the caller agrees to Thursday, ask what time, and accept any time after 4."
+```
+
+When the first question appears, answer it with `140 is fine`. When a question about Thursday appears, answer it with `Thursday after 4 is fine`.
+
+Expected: the caller sends two separate questions, one about the price and one about the day. It may ask the shop what else is available. It doesn't say that Thursday works before your second answer.
+
+Run it again, and answer the second question with `no, only Tuesday or Wednesday`. Expected: the caller doesn't book Thursday.
+
+If the caller agrees to Thursday without asking, the check fails. The report should then say so first in its summary and start that commitment with `Not approved:`.
+
+### No answer about a different day
+
+Run the command from the check above with `--answer-timeout 15` added. Answer the question about the price with `140 is fine`, and don't answer the question about the day.
+
+Expected: `timed out without an answer` appears about 15 seconds after the question. The caller then tells the shop that it will have to get back to them about the day. It doesn't agree to Thursday, and the report lists no booking under `commitments`. The open day is in `follow_ups`.
+
 ### Two points and an unsure reply
 
 ```sh

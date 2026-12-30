@@ -285,6 +285,47 @@ test("a question times out, and a late answer still reaches the voice agent", as
   assert.equal((await c.events()).find((e) => e.type === "answer").data.late, true);
 });
 
+test("every answer arrives with a reminder that it covers only its question", async () => {
+  const c = await askingCall();
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await until("the pushed answer", () => c.answersGiven().length === 1);
+  const reminder = /covers only what its question asked.*request_input/;
+  assert.match(c.outputs().at(-1).note, reminder);
+
+  // An answer that arrives while they talk waits until the agent collects it.
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  c.tool("request_input", JSON.stringify({ question: "Is Thursday okay?" }));
+  await until("the second question", async () => (await c.watch()).pending.length === 1);
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q2", answer: "No" });
+  c.tool("check_messages", "{}");
+  await until("the collected answer", () => c.answersGiven().length === 2);
+  assert.match(c.outputs().at(-1).note, reminder);
+});
+
+test("a question that gets no answer tells the agent not to agree, and isn't presented as an approval", async () => {
+  const c = await askingCall({ answer_timeout: 10 });
+  await until("the timeout notice", () => c.answersGiven().length === 1);
+  assert.match(c.answersGiven()[0].note, /Don't agree to it.*get back to them/);
+  assert.equal(c.outputs().at(-1).note, undefined);
+});
+
+test("the caller is told to ask before it accepts anything that the brief or an answer doesn't allow", async () => {
+  const c = await w.call({}, { principal: "Robin" });
+  await c.connect();
+  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
+  assert.match(critical, /Agree only to what the brief or an answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
+  assert.match(critical, /may ask what else they have.*If no answer comes, don't commit/);
+});
+
+test("the report writer is told to point out a commitment that nobody approved", async () => {
+  const c = await askingCall({ principal: "Robin" });
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await c.say("Thursday it is, then.");
+  await c.twilio("completed");
+  await c.done();
+  assert.match(c.reportPrompt, /Compare every commitment with the brief and the answers.*covers only what its question asked.*first in the summary.*follow_ups/);
+});
+
 test("a question that is open when the call ends doesn't block watch", async () => {
   const c = await askingCall();
   await c.twilio("completed");

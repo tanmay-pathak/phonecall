@@ -145,7 +145,9 @@ to any weekday morning next week. My date of birth is March 3, 1990, if they
 need it. Don't agree to any fee without asking me.
 ```
 
-Anything outside the brief turns into a question for you. The caller never makes up details. It never pays for or signs up to anything unless the brief allows it.
+The caller is told to ask you before it agrees to anything outside the brief. Your answer covers only what the question asked, so approving a price doesn't approve a new day. The caller is also told never to make up details, and never to pay for or sign up to anything unless the brief allows it.
+
+These are instructions to a voice model, and code can't enforce them. The report is told to compare what was agreed with the brief and your answers. It marks anything else with `Not approved:`, so you can call back and correct it.
 
 ## Voicemail
 
