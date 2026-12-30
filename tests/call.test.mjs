@@ -644,7 +644,7 @@ test("a recap that gets no reply leads to one goodbye, and the next end_call han
   const c = await openedCall();
   await quiet(c, "them_to_confirm");
   await until("the prompt", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /haven't replied to your recap.*goodbye/);
+  assert.match(c.outputs().at(-1).note, /haven't replied.*only acknowledged.*read the key details back.*thank-you and goodbye/);
   endCall(c, { notes: "They didn't confirm." });
   await until("the voice hangup", () => c.xaiHangups, 500);
   assert.equal(c.prompts(), 2);
@@ -657,10 +657,47 @@ test("the wait for a reply starts when the recap has finished playing", async ()
   await quiet(c, "them_to_confirm");
   c.voice({ type: "response.done" });
   await pause(300);
-  c.voice({ type: "output_audio_buffer.stopped" });
-  await pause(250);
   assert.equal(c.prompts(), 1);
-  await until("the prompt", () => c.prompts() === 2);
+  c.voice({ type: "output_audio_buffer.stopped" });
+  await pause(120);
+  assert.equal(c.prompts(), 1);
+  await until("the prompt", () => c.prompts() === 2, 230);
+});
+
+test("an unanswered recap still gets its goodbye if xAI never reports the end of playback", async () => {
+  const c = await openedCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "output_audio_buffer.started" });
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 2, 2000);
+  endCall(c);
+  await until("the voice hangup", () => c.xaiHangups, 2000);
+});
+
+test("the wait after a recap starts with a reminder to answer them, and other waits don't", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  assert.match(c.outputs().at(-1).note, /"hello\?".*answer.*finish the recap/);
+  assert.equal(c.prompts(), 1);
+  await quiet(c, "a_person");
+  assert.deepEqual(c.outputs().at(-1), { ok: true });
+});
+
+test("a \"Hello?\" during the wait cancels the goodbye prompt, and a bye after it still gets one request for a proper ending", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  await c.say("Hello?");
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await pause();
+  assert.equal(c.prompts(), 1);
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /hello.*answer.*read back.*thank-you and goodbye.*just "bye"/);
+  assert.equal(c.xaiHangups, 0);
+  endCall(c);
+  await until("the voice hangup", () => c.xaiHangups, 500);
 });
 
 test("a call whose recap gets no reply is hung up even if the agent never ends it", async () => {
@@ -699,7 +736,7 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
   const c = await openedCall();
   endCall(c);
   await until("the request for a goodbye", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, call stay_quiet with them_to_confirm/);
+  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, say nothing and call stay_quiet with them_to_confirm/);
   c.voice({ type: "response.created" });
   await quiet(c, "them_to_confirm");
   c.voice({ type: "response.done" });
@@ -711,7 +748,9 @@ test("a recap in the same turn as end_call still gets time for a reply, then end
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Wrapping up:.*call `stay_quiet` with "them_to_confirm" in that same turn.*right away if there's nothing to recap, say a short thank-you and goodbye/);
+  assert.match(c.instructions(), /Wrapping up:.*read back.*\(day, time, price.*as a question.*call `stay_quiet` with "them_to_confirm" in that same turn.*got it.*isn't a recap.*"hello\?".*right away if there's nothing to recap, say a short thank-you and goodbye.*never just "bye"/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.waiting_for.description, /them_to_confirm: you just read back the key details as a question.*never after an acknowledgement/);
   assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);
 });
 
@@ -761,7 +800,7 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   const description = (name) => tools.find((t) => t.name === name).description;
   assert.match(description("stay_quiet"), /no words before or after it/);
-  assert.match(description("end_call"), /With a person, say a short goodbye in the same turn, or nothing if you've already said it/);
+  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it/);
 });
 
 test("the caller is told not to fill gaps in the brief with likely details", async () => {

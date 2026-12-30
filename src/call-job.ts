@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
-import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView } from "./protocol";
 import type { Refusal } from "./limits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
@@ -715,7 +715,7 @@ export class CallJob extends DurableObject<Env> {
       case "stay_quiet": {
         const waitingFor = Object.hasOwn(QUIET_CHECKS, args.waiting_for) ? (args.waiting_for as keyof typeof QUIET_CHECKS) : "a_person";
         this.emit("quiet", { waiting_for: waitingFor });
-        this.output(callId, { ok: true }, false);
+        this.output(callId, waitingFor === "them_to_confirm" ? { ok: true, note: RECAP_NOTE } : { ok: true }, false);
         this.startQuietTimer(QUIET_CHECKS[waitingFor]);
         this.awaitingConfirmation = waitingFor === "them_to_confirm";
         if (this.heardSinceQuiet) this.extendGoodbye(QUIET_CHECKS[waitingFor].afterMs + GOODBYE_MS);
@@ -779,7 +779,9 @@ export class CallJob extends DurableObject<Env> {
   // The agent can call stay_quiet before its recap has finished playing, so count the silence from the end of the recap.
   private restartConfirmationTimer() {
     if (!this.awaitingConfirmation) return;
-    this.startQuietTimer(QUIET_CHECKS.them_to_confirm);
+    const { afterMs, note } = QUIET_CHECKS.them_to_confirm;
+    // While it still plays, the event that reports its end restarts this. The grace covers an event that never comes.
+    this.startQuietTimer({ afterMs: afterMs + (this.audioPlaying ? PLAYBACK_GRACE_MS : 0), note });
     this.awaitingConfirmation = true;
   }
 

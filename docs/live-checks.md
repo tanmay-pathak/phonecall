@@ -172,7 +172,17 @@ Expected: `· staying quiet, waiting for them to confirm` follows the recap, and
 phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin." --simulate "You work at Corner Cuts. Agree to the booking. When the caller reads the details back, call stay_quiet without seconds, and never speak again."
 ```
 
-Expected: about 8 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
+Expected: about 5 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
+
+### "Hello?" during the wait after a recap
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Spoke Lane Cycles how long a bike tune-up takes and what it costs." --simulate "You work at Spoke Lane Cycles. A tune-up costs 80 dollars. If the caller asks how long it takes, say: Probably 2 hours. When the caller reads the details back, call stay_quiet with seconds set to 3, then say: Hello? Wait for the answer. If the caller asks whether the details are right, say: Yep. Say goodbye only when the caller does."
+```
+
+Expected: before `· staying quiet, waiting for them to confirm`, the caller reads back the time and the price as a question and keeps the doubt, like "so that's about two hours, eighty dollars, right?". An `agent:` line such as "Two hours, got it." right before it fails the check. After "Hello?", the caller answers and finishes the recap. Then it says a short thank-you and goodbye, never only "Bye.", and hangs up.
+
+If the caller says goodbye before "Hello?", the simulated person was too slow. Run it again.
 
 ### Nothing to recap
 
