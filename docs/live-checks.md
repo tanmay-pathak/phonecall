@@ -192,6 +192,12 @@ phonecall call --watch --for Robin --brief "Tell Jamie that Robin is running ten
 
 Expected: the caller says thank you and goodbye without a recap or another question, then hangs up.
 
+### How long the report takes
+
+Add `--verbose` to any check above, and find the `debug` lines with `summary_attempt` after the call ends.
+
+Expected: one line, with `"model":"grok-4.7"`, `"reasoning_effort":"low"`, no `error`, and an `ms` well under 30000. A second line with `grok-4.3` means that the first request was slow or failed, and its `error` says which. If `SUMMARY_MODEL` rejects the effort, expect an `HTTP 400` line, then a line for the same model without `reasoning_effort`.
+
 ### An answer that isn't the owner's
 
 ```sh

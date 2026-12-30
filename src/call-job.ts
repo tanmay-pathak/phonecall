@@ -12,14 +12,15 @@ const MS_PER_CHAR = 70;
 const PLAYBACK_GRACE_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SUMMARY_TIMEOUT_MS = 30_000;
-const SUMMARY_ATTEMPTS = 2;
+// Tried when the first model is slow or fails. Grok 4.7 can't turn reasoning off, but this model can.
+const SUMMARY_BACKUP = { model: "grok-4.3", effort: "none" };
 // While a call is live, the alarm checks this often that someone is still talking to the callee.
 const CHECK_MS = 30_000;
 const JOIN_MS = 20_000;
 // When the callee hangs up, xAI may close its socket just before Twilio's final callback arrives.
 const VOICE_CLOSED_GRACE_MS = 3_000;
 const HANGUP_CHECK_MS = 10_000;
-// Longer than every summary attempt together.
+// Longer than both summary timeouts together.
 const FINALIZE_RETRY_MS = 90_000;
 const MAX_PRESSES_PER_PROMPT = 4;
 // After asking the agent for a goodbye, hang up anyway once nothing has happened for this long.
@@ -117,6 +118,7 @@ export class CallJob extends DurableObject<Env> {
   seenTypes = new Set<string>();
   timed = new Set<string>();
   finalizing: Promise<void> | null = null;
+  summaryAttempts = 0;
   // What the agent has said so far in its current turn.
   partial = "";
   live = new Live({
@@ -1006,6 +1008,39 @@ export class CallJob extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
+  // One time limit covers both requests, so a model that rejects the effort gets no extra time.
+  private async askForSummary(prompt: string, model: string, effort: string): Promise<Record<string, any>> {
+    const signal = AbortSignal.timeout(SUMMARY_TIMEOUT_MS);
+    return (await this.requestSummary(prompt, model, effort, signal)) ?? (await this.requestSummary(prompt, model, undefined, signal))!;
+  }
+
+  // Null means that the model may not accept the effort, so it's worth asking again without one.
+  private async requestSummary(prompt: string, model: string, effort: string | undefined, signal: AbortSignal): Promise<Record<string, any> | null> {
+    const startedAt = Date.now();
+    const log = (result: object) => this.emit("debug", { summary_attempt: ++this.summaryAttempts, model, reasoning_effort: effort, ms: Date.now() - startedAt, ...result });
+    try {
+      const res = await fetch("https://api.x.ai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model, reasoning_effort: effort, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" } }),
+        signal,
+      });
+      if (res.status === 400 && effort) {
+        log({ error: "HTTP 400" });
+        return null;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json<any>();
+      const parsed = JSON.parse(body.choices[0].message.content);
+      if (!isObject(parsed)) throw new Error("the summary isn't an object");
+      log({ reasoning_tokens: body.usage?.completion_tokens_details?.reasoning_tokens });
+      return parsed;
+    } catch (err) {
+      log({ error: String(err).slice(0, 120) });
+      throw err;
+    }
+  }
+
   private async summarize(reason: string): Promise<Report> {
     const job = this.job!;
     const said = this.events(0).filter((e) => e.type === "said");
@@ -1025,22 +1060,11 @@ export class CallJob extends DurableObject<Env> {
     const questions = this.questions()
       .map((q) => `- ${q.question} → ${q.answer ?? "(no answer)"}`)
       .join("\n");
+    const prompt = summaryPrompt(job, lines.join("\n"), questions);
     let failure: unknown;
-    for (let attempt = 1; attempt <= SUMMARY_ATTEMPTS; attempt++) {
+    for (const { model, effort } of [{ model: this.env.SUMMARY_MODEL || "grok-4.7", effort: "low" }, SUMMARY_BACKUP]) {
       try {
-        const res = await fetch("https://api.x.ai/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: this.env.SUMMARY_MODEL || "grok-4.7",
-            messages: [{ role: "user", content: summaryPrompt(job, lines.join("\n"), questions) }],
-            response_format: { type: "json_object" },
-          }),
-          signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = await res.json<any>();
-        const parsed = JSON.parse(body.choices[0].message.content);
+        const parsed = await this.askForSummary(prompt, model, effort);
         const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
         return {
           outcome,
@@ -1052,7 +1076,6 @@ export class CallJob extends DurableObject<Env> {
         };
       } catch (err) {
         failure = err;
-        this.emit("debug", { summary_attempt: attempt, error: String(err).slice(0, 120) });
       }
     }
     const outcome = job.endCall?.outcome ?? "partial";

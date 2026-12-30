@@ -148,6 +148,65 @@ for (const [name, first] of [
   });
 }
 
+const settings = (c) => c.summaryRequests.map((r) => [r.model, r.reasoning_effort]);
+const attempts = async (c) => (await c.events()).filter((e) => e.data.summary_attempt).map((e) => e.data);
+
+async function reportedCall(worker, reply) {
+  const c = await worker.call({ summary: reply });
+  await c.connect();
+  await c.say("Hello?");
+  c.twilio("completed").catch(() => {});
+  const { report } = await c.done();
+  return { c, report };
+}
+
+test("the report asks for little reasoning, and logs the model and the time it took", async () => {
+  const { c, report } = await reportedCall(w, () =>
+    Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "Fine." }) } }], usage: { completion_tokens_details: { reasoning_tokens: 94 } } }),
+  );
+  assert.equal(report.summary, "Fine.");
+  assert.deepEqual(settings(c), [["grok-4.7", "low"]]);
+  const [{ ms, ...attempt }] = await attempts(c);
+  assert.deepEqual(attempt, { summary_attempt: 1, model: "grok-4.7", reasoning_effort: "low", reasoning_tokens: 94 });
+  assert.ok(ms >= 0 && ms < 1000);
+});
+
+test("a slow first report request is followed by a faster one, not by the same one", async () => {
+  const { c, report } = await reportedCall(w, (c) => (c.summaries === 1 ? never() : summary("Second try.")));
+  assert.equal(report.summary, "Second try.");
+  assert.deepEqual(settings(c), [["grok-4.7", "low"], ["grok-4.3", "none"]]);
+  const [first, second] = await attempts(c);
+  // 30 seconds at the test's speed.
+  assert.ok(first.ms >= 1400 && first.ms < 2500, `${first.ms} ms`);
+  assert.match(first.error, /timeout/i);
+  assert.deepEqual([second.model, second.error], ["grok-4.3", undefined]);
+});
+
+test("two slow report requests still end in the fallback note, in bounded time", async () => {
+  const started = Date.now();
+  const { c, report } = await reportedCall(w, never);
+  assert.match(report.summary, /Summary failed/);
+  assert.ok(Date.now() - started < 4500);
+  assert.deepEqual((await attempts(c)).map((a) => [a.model, /timeout/i.test(a.error)]), [["grok-4.7", true], ["grok-4.3", true]]);
+});
+
+test("a SUMMARY_MODEL that rejects the reasoning setting still writes the report", async () => {
+  const custom = await startWorker({ settings: { SUMMARY_MODEL: "other-model" } });
+  try {
+    const picky = (then) => (c) => ("reasoning_effort" in c.summaryRequests.at(-1) && c.summaryRequests.at(-1).model === "other-model" ? status(400)() : then(c));
+    const written = await reportedCall(custom, picky(() => summary("Written.")));
+    assert.equal(written.report.summary, "Written.");
+    assert.deepEqual(settings(written.c), [["other-model", "low"], ["other-model", undefined]]);
+
+    // The model is also slow without the setting.
+    const slow = await reportedCall(custom, picky((c) => (c.summaries === 2 ? never() : summary("Backup."))));
+    assert.equal(slow.report.summary, "Backup.");
+    assert.deepEqual(settings(slow.c), [["other-model", "low"], ["other-model", undefined], ["grok-4.3", "none"]]);
+  } finally {
+    await custom.stop();
+  }
+});
+
 test("two final callbacks and an alarm during the summary produce one ending", async () => {
   let release;
   const c = await w.call({ summary: () => new Promise((resolve) => (release = () => resolve(summary("Once.")))) });
