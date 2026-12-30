@@ -25,6 +25,8 @@ export interface Env {
   SUMMARY_MODEL?: string;
   // "off" means a call can't be listened to live unless it asks to be.
   LISTEN?: string;
+  // "on" or unset records simulated calls and calls to Canadian numbers. Anything else records only calls that ask to be.
+  RECORD?: string;
   // Calling limits. See src/limits.ts for the defaults.
   MAX_SIMULTANEOUS_CALLS?: string;
   DAILY_CALL_MINUTES?: string;

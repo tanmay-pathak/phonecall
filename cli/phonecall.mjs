@@ -24,6 +24,8 @@ call options
   --voicemail-message <text>  leave exactly this message on voicemail
   --simulate <persona>     test call: a second AI plays a person or a recording; nobody is dialed
   --listen, --no-listen    allow listening live in the web app, or not (default: the server's LISTEN, normally on)
+  --record, --no-record    record the audio to play back in the web app, or not (default: the server's RECORD,
+                           normally on for simulated calls and Canadian numbers only)
   --watch                  start watching right away
 
 watch prints live progress to stderr and exits with one JSON line on stdout:
@@ -82,6 +84,10 @@ function describe(e) {
       return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
       return `· agent hung up: ${d.outcome}${d.message_left === undefined ? "" : d.message_left ? ", left a message" : ", no message left"}${d.notes ? ` (${d.notes})` : ""}`;
+    case "recording":
+      if (d.state === "on") return "· recording the call's audio";
+      if (d.state === "incomplete") return "· some audio is missing from the recording";
+      return `· someone objected to the recording. It stopped, and ${d.deleted ? "its audio was deleted" : "its audio will be deleted"}`;
     case "error":
       return `! ${d.message}`;
     default:
@@ -124,6 +130,7 @@ const { values: opt, positionals: pos } = parseArgs({
     voicemail: { type: "string" },
     "voicemail-message": { type: "string" },
     listen: { type: "boolean" },
+    record: { type: "boolean" },
     watch: { type: "boolean" },
     verbose: { type: "boolean", short: "v" },
     limit: { type: "string" },
@@ -147,14 +154,16 @@ switch (cmd) {
       voicemail: opt.voicemail,
       voicemail_message: opt["voicemail-message"],
       listen: opt.listen,
+      record: opt.record,
     });
     if (r.note) console.error(`phonecall: ${r.note}`);
+    console.error(`phonecall: ${r.recording ? "this call is recorded" : "this call isn't recorded"}`);
     const page = `${config().url}/calls/${r.job_id}`;
     if (opt.watch) {
       console.error(`job ${r.job_id}`);
       console.error(`follow it live: ${page}`);
       await watch(r.job_id, opt.verbose);
-    } else out({ job_id: r.job_id, next: `phonecall watch ${r.job_id}`, page });
+    } else out({ job_id: r.job_id, recording: r.recording, next: `phonecall watch ${r.job_id}`, page });
     break;
   }
   case "watch":

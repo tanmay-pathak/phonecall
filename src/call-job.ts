@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
 import { callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
-import type { CallView } from "./protocol";
+import type { CallView, RecordingView } from "./protocol";
+import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
@@ -16,6 +17,8 @@ const SUMMARY_ATTEMPTS = 2;
 // While a call is live, the alarm checks this often that someone is still talking to the callee.
 const CHECK_MS = 30_000;
 const JOIN_MS = 20_000;
+// How long after its time limit the job stops waiting for a call to end.
+const GIVE_UP_AFTER_MIN = 5;
 // When the callee hangs up, xAI may close its socket just before Twilio's final callback arrives.
 const VOICE_CLOSED_GRACE_MS = 3_000;
 const HANGUP_CHECK_MS = 10_000;
@@ -40,6 +43,7 @@ export interface StartInput {
   simulate?: string;
   voicemail?: Voicemail;
   listen?: boolean;
+  record?: boolean;
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
@@ -132,7 +136,14 @@ export class CallJob extends DurableObject<Env> {
     ],
     sessionExpiry: async (session) => this.registry().sessionExpiry(session),
     callSid: () => this.job?.twilioCallSid,
-    streamJoined: () => this.ctx.waitUntil(this.ctx.storage.delete(STREAM_SECRET)),
+    listenable: () => !!this.job?.listen,
+    streamJoined: () => this.forgetStreamSecret(),
+    audioArrived: (track, at, audio) => this.recorder.add(track, at, audio),
+    streamStopped: (asPlanned) => this.recorder.streamStopped(asPlanned),
+  });
+  recorder = new Recorder(this.ctx.storage, {
+    emit: (data) => this.emit("recording", data),
+    changed: (recording) => this.live.send({ type: "recording", recording }),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -142,14 +153,19 @@ export class CallJob extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.job = (await ctx.storage.get<Job>("job")) ?? null;
       if (!this.job) return;
-      if (this.job.status === "done") return this.live.callEnded(!!this.job.listen);
+      if (this.job.status === "done") {
+        this.live.callEnded();
+        // An older version that ran for a while can have used up the alarm that deletes the recording.
+        if ((await ctx.storage.getAlarm()) === null) await this.setFinalAlarm();
+        return;
+      }
       // Versions before this one saved a finished call as "ended", with its report.
       if (this.job.status === "ended" && this.job.report) {
         this.job.status = "done";
         await this.save();
       }
-      if (this.job.status === "ended") this.live.callEnded(!!this.job.listen);
-      else if (this.job.listen) await this.resumeStream();
+      if (this.job.status === "ended") this.live.callEnded();
+      else if (this.job.listen || this.recorder.on) await this.resumeStream();
       // A restart lost the voice session or an unfinished ending. The alarm picks up from here.
       await ctx.storage.setAlarm(Date.now());
     });
@@ -214,7 +230,7 @@ export class CallJob extends DurableObject<Env> {
 
   private callView(): CallView {
     const { id, to, brief, agentName, principal, simulate, status, createdAt, answeredAt, endedAt, answerTimeoutSec, report } = this.job!;
-    return { id, to, brief, agentName, principal, simulated: !!simulate, status, createdAt, answeredAt: answeredAt ?? null, endedAt: endedAt ?? null, answerTimeoutSec, report: report ?? null };
+    return { id, to, brief, agentName, principal, simulated: !!simulate, status, createdAt, answeredAt: answeredAt ?? null, endedAt: endedAt ?? null, answerTimeoutSec, report: report ?? null, recording: this.recorder.view };
   }
 
   private setPartial(text: string) {
@@ -234,17 +250,26 @@ export class CallJob extends DurableObject<Env> {
   // Objects are often unloaded while a phone rings, before the audio stream has joined.
   private async resumeStream() {
     const secret = await this.ctx.storage.get<string>(STREAM_SECRET);
-    if (!secret) return this.live.streamLost();
+    if (!secret) {
+      this.live.streamLost();
+      this.recorder.streamLost();
+      return;
+    }
     this.live.expectStream(secret);
     if (this.job?.answeredAt) this.live.answered();
   }
 
-  // WebSockets, passed on by the Worker after it has checked who is asking.
+  private forgetStreamSecret() {
+    this.ctx.waitUntil(this.ctx.storage.delete(STREAM_SECRET));
+  }
+
+  // WebSockets and the recording, passed on by the Worker after it has checked who is asking.
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const session = req.headers.get("X-Session");
     if (url.pathname === "/stream") return this.live.receiveStream();
     if (!session) return new Response("not found", { status: 404 });
+    if (url.pathname === "/recording") return this.recorder.play(`phonecall-${this.job?.id}`, req.headers);
     if (!this.job) return unknownCall();
     return this.live.view(url.pathname === "/audio" ? "audio" : "events", session, Number(url.searchParams.get("after")), this.job.status === "done");
   }
@@ -253,7 +278,16 @@ export class CallJob extends DurableObject<Env> {
     this.live.signOut(session);
   }
 
-  async start(input: StartInput): Promise<{ ok: true } | { error: string; status?: number }> {
+  // Neither of these touches the alarm, which may be there to settle the call's minutes. An alarm with nothing to delete does nothing.
+  keepRecording(): RecordingView | { error: string; status: number } {
+    return this.recorder.keep();
+  }
+
+  deleteRecording(): RecordingView | { error: string; status: number } {
+    return this.recorder.remove();
+  }
+
+  async start(input: StartInput): Promise<{ ok: true; recording: boolean } | { error: string; status?: number }> {
     if (this.job) return { error: "job already exists" };
     const env = this.env;
     this.job = {
@@ -281,11 +315,13 @@ export class CallJob extends DurableObject<Env> {
     await this.save();
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     this.emit("status", { status: "dialing", to: this.job.to, simulated: !!this.job.simulate });
+    // The job gives up 5 minutes after maxMinutes, so no call has more audio than that.
+    if (input.record) this.recorder.begin(this.job.maxMinutes + GIVE_UP_AFTER_MIN);
 
     // When the callee answers, Twilio bridges them to our xAI SIP number; the header tells the webhook which job it is.
     const agentUri = `sip:${env.TWILIO_PHONE_NUMBER}@sip.voice.x.ai;transport=tls?X-Job-Id=${this.job.id}`;
     // Forks a copy of the audio. Twilio goes on to <Dial> without waiting for it.
-    const secret = this.job.listen ? crypto.randomUUID() + crypto.randomUUID() : null;
+    const secret = this.job.listen || this.recorder.on ? crypto.randomUUID() + crypto.randomUUID() : null;
     if (secret) {
       await this.ctx.storage.put(STREAM_SECRET, secret);
       this.live.expectStream(secret);
@@ -318,7 +354,7 @@ export class CallJob extends DurableObject<Env> {
     this.job.twilioCallSid = dialed.sid;
     await this.save();
     if (this.ending) await this.endPhoneLeg();
-    return { ok: true };
+    return { ok: true, recording: this.recorder.on };
   }
 
   private async reserve(job: Job): Promise<Refusal | null> {
@@ -481,7 +517,7 @@ export class CallJob extends DurableObject<Env> {
     if (!this.job) return null;
     const { origin: _origin, ...job } = this.job;
     return {
-      job,
+      job: { ...job, recording: this.recorder.view },
       questions: this.questions(),
       transcript: this.events(0)
         .filter((e) => e.type === "said")
@@ -492,15 +528,25 @@ export class CallJob extends DurableObject<Env> {
   async alarm() {
     const job = this.job;
     if (!job) return;
+    this.recorder.tend(job.status === "done" ? (job.endedAt ?? job.createdAt) : null);
     if (job.status === "done") {
-      await this.registry().update(job.id, { status: "done" });
-      await this.settle();
+      try {
+        await this.registry().update(job.id, { status: "done" });
+        await this.settle();
+      } catch (err) {
+        console.error("couldn't settle a finished call", err);
+        // Not left to the platform's retries, which run out. The next alarm then puts the recording's expiry back.
+        await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+        return;
+      }
+      // Twilio's last callback can come in the meantime and set an alarm of its own, which gets here again.
+      if ((await this.ctx.storage.getAlarm()) === null) await this.setFinalAlarm();
       return;
     }
     const answered = job.answeredAt || job.xaiCallId;
     if (job.status === "ended" || job.phoneEnded) return this.finalize(answered ? "completed" : "canceled");
     const now = Date.now();
-    if (now >= job.createdAt + (job.maxMinutes + 5) * 60_000) {
+    if (now >= job.createdAt + (job.maxMinutes + GIVE_UP_AFTER_MIN) * 60_000) {
       await this.endPhoneLeg();
       return this.finalize("timeout");
     }
@@ -709,6 +755,17 @@ export class CallJob extends DurableObject<Env> {
         else this.output(callId, { answers: [], note: "No answer yet. Don't comment on it; carry on only if they talk to you." }, false);
         return;
       }
+      case "check_recording":
+        this.output(callId, this.recorder.forCaller, true);
+        return;
+      case "stop_recording":
+        this.recorder.stop();
+        if (!job.listen) {
+          this.live.dropStream();
+          this.forgetStreamSecret();
+        }
+        this.output(callId, this.recorder.forCaller, true);
+        return;
       case "stay_quiet": {
         const waitingFor = Object.hasOwn(QUIET_CHECKS, args.waiting_for) ? (args.waiting_for as keyof typeof QUIET_CHECKS) : "a_person";
         this.emit("quiet", { waiting_for: waitingFor });
@@ -974,7 +1031,8 @@ export class CallJob extends DurableObject<Env> {
     this.setPartial("");
     this.setSpeaking(false);
     this.setStatus("ended", { reason: job.endReason });
-    this.live.callEnded(!!job.listen);
+    this.live.callEnded();
+    this.recorder.finish(job.endedAt);
     for (const timer of [this.openerTimer, this.hangupTimer, this.goodbyeTimer, this.quietTimer, this.simTimer]) if (timer) clearTimeout(timer);
     for (const ws of [this.agent, this.sim]) {
       try {
@@ -998,7 +1056,14 @@ export class CallJob extends DurableObject<Env> {
     this.live.callDone();
     await this.registry().update(job.id, { status: "done" });
     await this.settle();
-    await this.ctx.storage.deleteAlarm();
+    await this.setFinalAlarm();
+  }
+
+  // A finished call needs an alarm only to delete its recording.
+  private async setFinalAlarm() {
+    const at = this.recorder.nextAt;
+    if (at === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(at);
   }
 
   private async summarize(reason: string): Promise<Report> {
