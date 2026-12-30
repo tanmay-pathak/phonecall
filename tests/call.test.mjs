@@ -472,7 +472,6 @@ test("a hangup request that gets no answer times out", async () => {
 // Long enough for any quiet timer except a_person, which takes 3 seconds here.
 const pause = (ms = 700) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// A connected call whose agent has already said its opening line.
 async function openedCall(options) {
   const c = await w.call({}, options);
   await c.connect();
@@ -747,14 +746,6 @@ test("keypad presses are readable in the MCP log and the CLI, whatever shape xAI
 
 const MENU = "For orders, press 1. For hours, press 2.";
 
-// Says a prompt that may repeat an earlier one, so it waits for one more line instead of for the text.
-async function hear(c, text) {
-  const said = async () => (await c.events()).filter((e) => e.type === "said").length;
-  const before = await said();
-  await c.say(text);
-  await until("the prompt", async () => (await said()) > before);
-}
-
 async function press(c, digits) {
   const presses = async () => (await c.events()).filter((e) => e.type === "dtmf").length;
   const before = await presses();
@@ -767,11 +758,11 @@ const ended = async (c) => (await c.events()).find((e) => e.type === "end_call")
 test("the fourth press answering the same menu prompt ends the call", async () => {
   const c = await openedCall();
   for (const parts of [[MENU], [MENU.toLowerCase()], ["For orders, press 1.", "For hours, press 2."]]) {
-    for (const part of parts) await hear(c, part);
+    for (const part of parts) await c.say(part);
     await press(c, "3");
   }
   assert.equal(await ended(c), undefined);
-  await hear(c, MENU);
+  await c.say(MENU);
   await press(c, "0");
   assert.deepEqual(await ended(c), { outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
   await until("the voice hangup", () => c.xaiHangups);
@@ -779,24 +770,24 @@ test("the fourth press answering the same menu prompt ends the call", async () =
 
 test("a menu that keeps rejecting the choice ends the call", async () => {
   const c = await openedCall();
-  await hear(c, MENU);
+  await c.say(MENU);
   for (let i = 0; i < 5; i++) {
     await press(c, "3");
-    await hear(c, `Sorry, that isn't a valid option. ${MENU}`);
+    await c.say(`Sorry, that isn't a valid option. ${MENU}`);
   }
   assert.equal((await ended(c)).outcome, "not_done");
 });
 
 test("typing digits one by one, nested menus and repeated hold messages don't end the call", async () => {
   const c = await openedCall();
-  await hear(c, "Enter your ten digit phone number.");
+  await c.say("Enter your ten digit phone number.");
   for (const digit of "4155550123#") await press(c, digit);
   for (let level = 1; level <= 5; level++) {
-    await hear(c, `You entered code ${level}.`);
-    await hear(c, "If that's correct, press 1.");
+    await c.say(`You entered code ${level}.`);
+    await c.say("If that's correct, press 1.");
     await press(c, "1");
   }
-  for (let i = 0; i < 5; i++) await hear(c, "Your call is important to us.");
+  for (let i = 0; i < 5; i++) await c.say("Your call is important to us.");
   await press(c, "0");
   await pause(200);
   assert.deepEqual([await ended(c), c.xaiHangups], [undefined, 0]);

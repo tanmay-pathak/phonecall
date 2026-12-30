@@ -16,8 +16,7 @@ const JOIN_MS = 20_000;
 const VOICE_CLOSED_GRACE_MS = 3_000;
 const HANGUP_CHECK_MS = 10_000;
 const FINALIZE_RETRY_MS = 60_000;
-// Hang up when the agent presses keys in answer to the same phone menu prompt this many times.
-const MAX_SAME_PROMPT = 4;
+const MAX_PRESSES_PER_PROMPT = 4;
 
 export interface StartInput {
   id: string;
@@ -87,8 +86,7 @@ export class CallJob extends DurableObject<Env> {
   queue: Answer[] = [];
   // Everything heard since the last keypress. Menu steps can share an ending, like "press 1 to confirm".
   unansweredPrompt = "";
-  // How often each prompt was answered with a keypress.
-  promptPresses = new Map<string, number>();
+  pressesByPrompt = new Map<string, number>();
   waiters = new Set<() => void>();
   seenTypes = new Set<string>();
   finalizing: Promise<void> | null = null;
@@ -624,12 +622,11 @@ export class CallJob extends DurableObject<Env> {
     const prompt = this.unansweredPrompt;
     if (!prompt) return;
     this.unansweredPrompt = "";
-    const presses = (this.promptPresses.get(prompt) ?? 0) + 1;
-    this.promptPresses.set(prompt, presses);
-    if (presses >= MAX_SAME_PROMPT) this.finish({ outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
+    const presses = (this.pressesByPrompt.get(prompt) ?? 0) + 1;
+    this.pressesByPrompt.set(prompt, presses);
+    if (presses >= MAX_PRESSES_PER_PROMPT) this.finish({ outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
   }
 
-  // The first outcome wins if the agent ends the call more than once.
   private finish(endCall: NonNullable<Job["endCall"]>) {
     if (this.hangupPending) return;
     this.hangupPending = true;
@@ -752,7 +749,6 @@ export class CallJob extends DurableObject<Env> {
     const job = this.job!;
     const said = this.events(0).filter((e) => e.type === "said");
     const lines = said.map((e) => `${e.data.who === "agent" ? job.agentName : "Them"}: ${e.data.text}`);
-    // Left out when neither the summary nor the agent says.
     const messageLeft = (outcome: string, left: unknown = job.endCall?.message_left) => {
       if (outcome !== "voicemail") return {};
       if (!said.some((e) => e.data.who === "agent")) return { message_left: false };

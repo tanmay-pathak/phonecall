@@ -1,6 +1,5 @@
 import type { Job } from "./types";
 
-// What the caller can be quietly waiting for, how long to wait before checking in, and what to do then.
 export const QUIET_CHECKS = {
   them_to_finish: {
     afterMs: 8_000,

@@ -161,7 +161,6 @@ class FakeCall {
     await until("the voice session to be set up", () => this.sent.some((m) => m.type === "session.update"));
   }
 
-  // In a simulated call, the callee is a second xAI session.
   async connectSim() {
     await this.sipLeg(this.simCallId, "X-Sim-Job");
     await until("the simulated callee's first turn", () => this.simPrompts() === 1);
@@ -184,8 +183,10 @@ class FakeCall {
   }
 
   async say(text) {
+    const heard = async () => (await this.events()).filter((e) => e.type === "said" && e.data.who === "them").length;
+    const before = await heard();
     this.voice({ type: "conversation.item.added", item: { role: "user", type: "message", content: [{ type: "input_audio", transcript: text }] } });
-    await until("the transcript", async () => (await this.events()).some((e) => e.data.text === text));
+    await until("the transcript", async () => (await heard()) > before);
   }
 
   tool(name, args) {
