@@ -138,6 +138,28 @@ phonecall call +14155550123 --watch --voicemail hangup --brief "Ask if dinner on
 
 Expected: no message on the phone, and `message_left` is `false`.
 
+### Listen live on an iPhone
+
+The tests check the sound in Chromium with fake tones. They can't check Safari, Twilio's real stream, or how a real call sounds.
+
+Open your Worker's URL in Safari on an iPhone and sign in. Use a different phone for the call, and pick up when it rings.
+
+```sh
+phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday still works, and chat for a minute."
+```
+
+1. Open the call's page before anyone picks up, and tap **Listen**. Expected: the page says **Connecting**, then **Listening live** a second or so after the pickup.
+2. Listen for 30 seconds. Expected: you hear both sides, in the right order, without clicks or gaps. Loud speech isn't distorted.
+3. Turn on the switch that silences the iPhone. Expected: you still hear the call.
+4. Say something near the iPhone. Expected: the other phone doesn't hear it, and Safari never asks for the microphone.
+5. Lock the iPhone for 10 seconds, then unlock it. Expected: the transcript has every line once. The sound comes back, or the page offers **Listen** again.
+6. Switch the iPhone from Wi-Fi to mobile data. Expected: the page reconnects by itself, with no missing or repeated lines.
+7. Tap **Hang up**, then confirm. Expected: the call ends, and the report appears.
+
+Compare the delay before the first words, and the sound on the other phone, with a call made with `--no-listen`. Expected: no difference.
+
+In the Twilio console, check what the call's stream cost. Twilio's price list doesn't say whether two tracks count twice.
+
 ### Background speech
 
 Pick up on speakerphone. Talk to someone else in the room for 10 seconds, then ask the caller a question.

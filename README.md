@@ -78,6 +78,34 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 - `running`: nothing new yet. Watch again.
 - `done`: the call is over, and the report is included.
 
+## Follow a call in the browser
+
+Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions and hang up.
+
+Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. Calls aren't recorded, so there is nothing to play back later.
+
+`phonecall call` prints a link to the call's page. The link shows nothing to someone who isn't signed in.
+
+### Sign out
+
+A browser stays signed in for 7 days. The list of calls has two buttons:
+
+- **Sign out** signs out this browser.
+- **Sign out everywhere** signs out every browser, for example after you lose a phone.
+
+Both also disconnect any open call pages. Changing `PHONECALL_TOKEN` signs out every browser too.
+
+After 5 wrong tokens in 15 minutes, the Worker refuses sign-ins from that address until the 15 minutes have passed.
+
+### Turn listening off
+
+By default, Twilio sends a copy of every call's audio to your Worker, whether or not anyone listens. The Worker passes it on to signed-in listeners and never stores it. It has to be on before the call starts, because it can't be added later. It costs about $0.0044 a minute.
+
+- For one call, use `--no-listen`, or `listen: false` over MCP and HTTP.
+- For every call, run `npx wrangler secret put LISTEN` and enter `off`. Then `--listen` turns it on for one call.
+
+The transcript works either way. Some places have rules about who may listen to a call, so check the ones that apply to you.
+
 ## CLI
 
 | Command | What it does |
@@ -99,6 +127,7 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
 - `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
 - `--voicemail-message` gives the exact words to leave on voicemail.
+- `--listen` and `--no-listen` choose whether you can [listen live](#turn-listening-off).
 - `--simulate` describes a person or a recording for a second AI to play. Nobody is dialed.
 
 ## Writing a brief
@@ -143,6 +172,8 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
 - Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away.
 - When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript.
+- To let you listen, TwiML `<Start><Stream>` sends Twilio's copy of both sides to the call's Durable Object, next to the SIP connection and not in its path. The stream proves itself with a random secret that works for one call. If the stream fails, the call goes on and the page says that the audio is unavailable.
+- The web pages are the plain files in `web/`, served by the Worker. Signing in swaps the token for a random session cookie that scripts can't read. The pages use only that cookie, and the CLI and MCP use only the token.
 - Simulated calls dial a second xAI SIP number, where another Grok session plays the other side. That number comes from the fictional 555-0100 to 555-0199 range, so it can't be a real line.
 
 ## Configuration
@@ -158,7 +189,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 | `PHONECALL_TOKEN` | The bearer token for the API, CLI and MCP |
 | `SIP_USERNAME`, `SIP_PASSWORD`, `XAI_WEBHOOK_SECRET`, `SIM_NUMBER` | Created by setup for the xAI SIP connection |
 
-You can also set `AGENT_NAME`, `VOICE` and `SUMMARY_MODEL` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`).
+You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`, `on`).
 
 Running `npm run setup` again replaces the xAI registration and SIP credentials. It makes a new API token unless `PHONECALL_TOKEN` is set in your environment. Run `npm run setup -- --no-sim` to skip the simulator number.
 
@@ -166,13 +197,17 @@ Running `npm run setup` again replaces the xAI registration and SIP credentials.
 
 `npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls. They can't show how the voice agent behaves, so after a deploy that changes prompts or tools, run the [live checks](docs/live-checks.md).
 
+`npm run preview` starts the web app on `http://localhost:8788` with a made-up call in progress, and prints the token to sign in with. `npm run preview stage` shows a second design for the call page. That design and the made-up call are in `dev/`, which is never deployed.
+
+`npm run check:browser` opens the pages in Chromium, follows a fake call, and checks that its sound can be heard. It isn't part of `npm run verify`, because it needs a browser. Install one with `npx playwright-core install chromium`.
+
 ## Good to know
 
-- A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US.
+- A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening adds about $0.0044, unless you [turn it off](#turn-listening-off).
 - The caller is told to say it's an AI assistant in its first sentence to each person, and never to claim to be human.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 
 ## License
 
-MIT
+MIT. The mu-law decoder in `web/mulaw.js` is adapted from [fiozxr/phonecall](https://github.com/fiozxr/phonecall), also MIT.
