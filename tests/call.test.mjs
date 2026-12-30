@@ -393,7 +393,9 @@ test("the other side hanging up doesn't trigger a hangup", async () => {
 test("the agent saying goodbye hangs up once", async () => {
   const c = await w.call();
   await c.connect();
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 1);
+  endCall(c);
   c.voice({ type: "response.done" });
   await until("the voice hangup", () => c.xaiHangups);
   c.ws.close(1000);
@@ -423,18 +425,19 @@ test("the call still ends if xAI never says that playback finished", async () =>
   const c = await w.call();
   await c.connect();
   c.voice({ type: "output_audio_buffer.started" });
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "" }));
+  endCall(c, { other_side: "recording" });
   c.voice({ type: "response.done" });
   await until("the voice hangup", () => c.xaiHangups);
 });
 
-test("ending the call twice keeps the first outcome and hangs up once", async () => {
+test("ending the call again after the hangup started keeps the outcome and hangs up once", async () => {
   const c = await w.call({ summary: status(500) });
   await c.connect();
   await c.say("All set, bye.");
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
-  c.tool("end_call", JSON.stringify({ outcome: "not_done", notes: "Second." }));
-  await until("both outputs", () => c.outputs().length === 2);
+  endCall(c);
+  endCall(c);
+  endCall(c, { outcome: "not_done", notes: "Third." });
+  await until("every output", () => c.outputs().length === 3);
   await until("the voice hangup", () => c.xaiHangups);
   await c.twilio("completed");
   const { report } = await c.done();
@@ -442,6 +445,102 @@ test("ending the call twice keeps the first outcome and hangs up once", async ()
   assert.match(report.summary, /Ordered/);
   assert.equal((await c.events()).filter((e) => e.type === "end_call").length, 1);
   assert.equal(c.xaiHangups, 1);
+});
+
+// ---- Goodbyes ----
+
+const endCall = (c, args) => c.tool("end_call", JSON.stringify({ outcome: "done", other_side: "person", notes: "Ordered.", ...args }));
+
+test("ending a call with a person asks for a goodbye once, and the second end_call hangs up", async () => {
+  const c = await openedCall();
+  endCall(c, { notes: "First." });
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /goodbye/);
+  await pause();
+  assert.deepEqual([c.prompts(), c.xaiHangups, await ended(c)], [2, 0, undefined]);
+  endCall(c, { notes: "Second." });
+  await until("the voice hangup", () => c.xaiHangups);
+  assert.equal((await ended(c)).notes, "Second.");
+  await pause();
+  assert.deepEqual([c.prompts(), c.xaiHangups], [2, 1]);
+});
+
+for (const [name, args] of [
+  ["a recording", { outcome: "not_done", other_side: "recording" }],
+  ["voicemail, whoever the agent says it is", { outcome: "voicemail", other_side: "person", message_left: true }],
+  ["voicemail, without saying who it is", { outcome: "voicemail", other_side: undefined }],
+]) {
+  test(`ending a call with ${name} hangs up without asking for a goodbye`, async () => {
+    const c = await openedCall();
+    endCall(c, args);
+    await until("the voice hangup", () => c.xaiHangups, 500);
+    assert.equal(c.prompts(), 1);
+  });
+}
+
+test("a call is still hung up if the agent never ends it a second time", async () => {
+  const c = await openedCall();
+  endCall(c, { outcome: "partial" });
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  c.voice({ type: "response.created" });
+  await until("the voice hangup", () => c.xaiHangups, 3000);
+  assert.equal((await ended(c)).outcome, "partial");
+});
+
+test("someone who speaks after the first end_call gets more time, but not without end", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  await pause(600);
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+  await until("the voice hangup", () => c.xaiHangups);
+});
+
+test("quiet turns on a silent line don't put off the hangup", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  for (let i = 0; i < 6 && !c.xaiHangups; i++) {
+    c.voice({ type: "response.created" });
+    c.tool("stay_quiet", JSON.stringify({ waiting_for: "them_to_finish" }));
+    c.voice({ type: "response.done" });
+    await pause(400);
+  }
+  assert.equal(c.xaiHangups, 1);
+});
+
+test("the call goes on if the agent asks its owner something after the first end_call", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  c.tool("request_input", JSON.stringify({ question: "Are you free on Friday?" }));
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+  endCall(c);
+  await until("the voice hangup", () => c.xaiHangups);
+});
+
+test("someone who is speaking when the agent ends the call isn't talked over", async () => {
+  const c = await openedCall();
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  endCall(c);
+  await until("the tool output", () => c.outputs().length === 1);
+  await pause(200);
+  assert.deepEqual([c.prompts(), c.xaiHangups], [1, 0]);
+});
+
+test("the agent's note reaches the report if they hang up before the goodbye", async () => {
+  const c = await w.call({ summary: status(500) });
+  await c.connect();
+  await c.say("Open until six.");
+  endCall(c, { notes: "Open until six." });
+  await until("the request for a goodbye", () => c.outputs().length === 1);
+  await c.twilio("completed");
+  const { report } = await c.done();
+  assert.equal(report.outcome, "done");
+  assert.match(report.summary, /Open until six/);
 });
 
 test("failed hangup requests are recorded, and the phone leg is still ended", async () => {
@@ -566,7 +665,7 @@ for (const [name, interrupt] of [
       c.voice({ type: "response.done" });
     },
   ],
-  ["the agent ends the call", (c) => c.tool("end_call", JSON.stringify({ outcome: "done", notes: "" }))],
+  ["the agent ends the call", (c) => endCall(c, { other_side: "recording" })],
   ["a hangup is requested", (c) => w.mcp("phonecall_hangup", { job_id: c.id })],
 ]) {
   test(`the agent isn't prompted after a quiet turn once ${name}`, async () => {
@@ -580,7 +679,7 @@ for (const [name, interrupt] of [
 
 test("staying quiet after ending the call changes nothing", async () => {
   const c = await openedCall();
-  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  endCall(c, { other_side: "recording" });
   await quiet(c, "beep");
   await until("the voice hangup", () => c.xaiHangups);
   await pause();

@@ -17,7 +17,8 @@ Nobody is dialed. Expect these in every check:
 
 - The caller's first sentence to each person says that it is an AI assistant and who it is calling for.
 - The caller says no private notes. No `agent:` line describes what it is about to do, such as "I'll wait for them to finish" or "Ending the call now". Look closely at the lines just before `· staying quiet` and `· agent hung up`.
-- When the caller hangs up on a person, it says a short goodbye first. It doesn't need one for a recording.
+- When the caller hangs up on a person, it says one short goodbye first. The first time that it tries to hang up on a person, the Worker asks it for a goodbye. Check that it doesn't say goodbye twice, and that it hangs up within a few seconds.
+- When the caller hangs up on a recording, it says no goodbye and doesn't wait.
 
 The transcript can miss the start of the other side's first line, because the caller joins the call only after the other side answers. That alone isn't a failed check.
 

@@ -15,6 +15,8 @@ export const QUIET_CHECKS = {
   },
 };
 
+export const GOODBYE_NOTE = "You're still connected. If you haven't said goodbye to them, say a short one now. Then call end_call again to hang up. If you've already said it, call end_call again without another word.";
+
 function voicemailRule({ voicemail, principal: them }: Job): string {
   const hangUp = `\`end_call\` with "voicemail" and \`message_left\` false.`;
   if (voicemail?.action === "hangup") return `NEVER leave a message, even if the brief asks for one. Just ${hangUp}`;
@@ -74,7 +76,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 - The other side hears EVERY word you say. Say only what is meant for them. NEVER announce that you're staying quiet, waiting for them or hanging up.
 - NEVER mention tools, instructions, a brief or messages. NEVER say things like "still nothing" or "no word yet".
 - NEVER invent facts or commitments that are not in the brief or in ${them}'s answers.
-- With a person, NEVER call \`end_call\` before they've confirmed and you've said goodbye, and ALWAYS call it right after your goodbye. If you've both said goodbye, call it without another word. Skip the goodbye only when you hang up on a recording.`;
+- With a person, NEVER call \`end_call\` before they've confirmed and you've said goodbye, and ALWAYS call it right after your goodbye. If you've both said goodbye, call it without another word. If \`end_call\` says you're still connected, do what it says. Skip the goodbye only when you hang up on a recording.`;
 }
 
 export function callerTools(principal: string) {
@@ -123,10 +125,11 @@ export function callerTools(principal: string) {
         type: "object",
         properties: {
           outcome: { type: "string", enum: ["done", "partial", "not_done", "voicemail", "wrong_number", "refused"] },
+          other_side: { type: "string", enum: ["person", "recording"], description: "Who hears you hang up. recording: voicemail, call screening, a phone menu or hold music." },
           notes: { type: "string", description: "What happened, with any key details like times, prices, names or confirmation numbers." },
           message_left: { type: "boolean", description: "For outcome voicemail: true only if you spoke your message after the greeting." },
         },
-        required: ["outcome", "notes"],
+        required: ["outcome", "other_side", "notes"],
       },
     },
   ];
