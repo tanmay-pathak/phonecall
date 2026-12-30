@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
-import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView } from "./protocol";
 import type { Refusal } from "./limits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
@@ -23,6 +23,7 @@ const HANGUP_CHECK_MS = 10_000;
 // Longer than both summary timeouts together.
 const FINALIZE_RETRY_MS = 90_000;
 const MAX_PRESSES_PER_PROMPT = 4;
+const MAX_ASKS_PER_POINT = 2;
 // How long xAI gets to start its own reply after they stop talking.
 const REPLY_STARTS_MS = 400;
 // How long to wait for xAI to confirm a canceled turn.
@@ -124,6 +125,8 @@ export class CallJob extends DurableObject<Env> {
   simTimer: ReturnType<typeof setTimeout> | null = null;
   simAudioEndsAt = 0;
   queue: Answer[] = [];
+  // Which question first raised the point that each question asks about. Asking again shares its first question's id.
+  firstAsk = new Map<string, string>();
   // Running from when they stop talking until xAI's reply starts.
   replyTimer: ReturnType<typeof setTimeout> | null = null;
   // The current turn has started, but has said and done nothing yet.
@@ -740,10 +743,20 @@ export class CallJob extends DurableObject<Env> {
         this.countPress();
         return;
       case "request_input": {
-        const id = `q${this.questions().length + 1}`;
-        this.ctx.storage.sql.exec(`INSERT INTO questions (id, question, status, asked_at) VALUES (?, ?, 'pending', ?)`, id, args.question ?? "", Date.now());
-        this.emit("input_request", { id, question: args.question });
-        this.output(callId, { status: "sent", note: "Your question was sent. Don't say anything else about it unless they talk to you." }, false);
+        const asked = this.questions();
+        const id = `q${asked.length + 1}`;
+        const question = String(args.question ?? "");
+        const earlier = args.retry_of ?? asked.find((q) => normalize(q.question) === normalize(question))?.id;
+        const first = this.firstAsk.get(earlier) ?? id;
+        if ([...this.firstAsk.values()].filter((x) => x === first).length >= MAX_ASKS_PER_POINT) {
+          this.output(callId, { status: "not_sent" }, false);
+          this.deliver({ question, answer: null, note: ASKED_TWICE_NOTE });
+          return;
+        }
+        this.firstAsk.set(id, first);
+        this.ctx.storage.sql.exec(`INSERT INTO questions (id, question, status, asked_at) VALUES (?, ?, 'pending', ?)`, id, question, Date.now());
+        this.emit("input_request", { id, question });
+        this.output(callId, { status: "sent", id, note: "Your question was sent. Don't say anything else about it unless they talk to you." }, false);
         setTimeout(() => this.expireQuestion(id), job.answerTimeoutSec * 1000);
         // A new question means the call goes on.
         this.clearGoodbyeTimer();
