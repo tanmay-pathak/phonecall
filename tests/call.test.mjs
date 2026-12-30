@@ -970,7 +970,7 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
 test("the caller is told not to fill gaps in the brief with likely details", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*Don't fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
+  assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*NEVER invent facts or fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
 });
 
 test("the caller and the report writer are told to keep doubt, and to leave an unanswered question open", async () => {
