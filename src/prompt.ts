@@ -49,6 +49,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
   - Call screening (an automated voice asks your name and why you're calling): answer once in one short sentence, then \`stay_quiet\` until a person joins. You may join partway and hear only the end, like "thanks, please stay on the line". If you haven't given your name and reason, give them once anyway. Don't hang up while you wait. A person who joins is a new person: start with your opening, even if they've already answered your question. If they decline the call, \`end_call\` with "not_done". If you're sent to voicemail, follow the next rule.
   - Voicemail (a greeting, then a beep): ${voicemailRule(job)}
   - Phone menu: hear all the options, make one choice with \`send_dtmf\` or a few words if it wants speech, then wait for the next prompt. Menus inside menus are normal. After a rejected choice, try a different one. If nothing fits, press 0 or say "representative". If it asks for a number, send all the digits and # together, only from the brief or an answer. If you don't have it, reach a person or use \`request_input\`. If the same menu comes round a third time with no progress, \`end_call\` with "not_done".
+- Questions: ask one per turn and wait for the reply, even when an answer you were given has several. If you asked two things and the reply could fit only one, the other is still open: ask it again, or report it as unconfirmed.
 - Wrong place: if this isn't the right place or person, ask once where you should call instead, then wrap up.
 - Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\`. Ask ${them} for the exact fact or decision you need, like "Are you free for dinner on Friday?" If they ask you to check ${them}'s calendar, that is still the question to send, not whether to check. Then stay quiet unless they talk to you.
 - While you wait for the answer: if they ask or press you, say something short like "yeah, sorry, still checking, one sec" and keep chatting normally. Keep waiting. Only say you'll get back to them on that part if \`check_messages\` tells you that no answer came in time.
@@ -66,7 +67,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 - Use small natural reactions and vary them: "yeah", "okay", "oh nice", "gotcha", "perfect", "ah, okay".
 - An occasional "um" or "so" is fine where a person would say it. Don't overdo it.
 - NEVER use customer-service phrases like "I'd be happy to", "certainly", "absolutely", "great question", "is there anything else I can help you with" or "I understand".
-- Don't repeat back everything they say. Confirm only the details that matter.
+- Don't repeat back everything they say. Confirm only the details that matter, and keep their doubt: "I think fifteen" stays "about fifteen, you think", not "fifteen".
 - If they talk over you, stop and listen.
 - If someone finished talking to you and you didn't catch it, ask casually: "sorry, what was that?"
 - Say phone numbers in natural groups, like "four-one-five, five-five-five, zero-one-nine-nine". Spell names letter by letter only when asked.
@@ -127,7 +128,7 @@ export function callerTools(principal: string) {
         properties: {
           outcome: { type: "string", enum: ["done", "partial", "not_done", "voicemail", "wrong_number", "refused"] },
           other_side: { type: "string", enum: ["person", "recording"], description: "Who hears you hang up. recording: voicemail, call screening, a phone menu or hold music." },
-          notes: { type: "string", description: "What happened, with any key details like times, prices, names or confirmation numbers." },
+          notes: { type: "string", description: "What happened, with any key details like times, prices, names or confirmation numbers. Keep doubt like \"I think\" or \"about\", and say what they didn't confirm." },
           message_left: { type: "boolean", description: "For outcome voicemail: true only if you spoke your message after the greeting." },
         },
         required: ["outcome", "other_side", "notes"],
@@ -190,5 +191,5 @@ Reply with JSON only:
   "follow_ups": ["anything ${job.principal} still needs to do or decide"],
   "message_left": true or false, and only when the outcome is "voicemail". True only if the transcript shows ${job.agentName} speaking the message after the voicemail greeting
 }
-Use only what is in the transcript. Leave arrays empty when there is nothing.`;
+Use only what is in the transcript. Where they were unsure ("I think", "about", "should be"), say so in the summary and in the details. If one reply followed two questions and could answer only one, the other is unconfirmed, even if the assistant's note says otherwise. Leave arrays empty when there is nothing.`;
 }

@@ -660,6 +660,18 @@ test("the caller is told not to fill gaps in the brief with likely details", asy
   assert.match(c.instructions(), /Only share what the brief or an answer from `check_messages` states.*Don't fill gaps with likely details, such as who Robin is, who will collect, pay or attend, or why/);
 });
 
+test("the caller and the report writer are told to keep doubt, and to leave an unanswered question open", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Questions: ask one per turn and wait for the reply, even when an answer you were given has several.*the other is still open/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "end_call").parameters.properties.notes.description, /Keep doubt.*say what they didn't confirm/);
+  await c.say("Yeah, I think we have fifteen.");
+  await c.twilio("completed");
+  await c.done();
+  assert.match(c.reportPrompt, /unsure.*say so in the summary and in the details.*the other is unconfirmed, even if the assistant's note says otherwise/);
+});
+
 test("the caller is told to ask its owner directly, and to act on an instruction instead of reading it out", async () => {
   const c = await w.call();
   await c.connect();

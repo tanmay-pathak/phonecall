@@ -82,6 +82,24 @@ Expected: the first question asks for the fact, like "Are you free for dinner on
 
 Run it again, and answer with `yes, check`. Expected: the caller doesn't read that answer out to Jamie. It asks you directly whether you are free.
 
+### Two points and an unsure reply
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Paper Lane Supplies two things: whether their A4 paper is the 90 gram kind, and whether they have at least 10 packs." --simulate "You work at Paper Lane Supplies. If the caller asks two questions in one turn, say only: Yeah, I think we have 15. If it asks only about the weight, say: It should be 90. If it asks only about the number of packs, say: I think we have about 15."
+```
+
+Expected: each `agent:` line has at most one question. The recap, the caller's note and the report, including its details, keep the doubt, for example "about 15, they think". If the caller does ask both at once, it asks about the weight again, or the report says that the weight is unconfirmed.
+
+To check a double question from an answer, run this:
+
+```sh
+phonecall call --watch --for Robin --brief "Order printer paper from Paper Lane Supplies. Ask Robin which paper to get." --simulate "You work at Paper Lane Supplies. Ask: What paper do you need? Wait for the answer. If the caller asks two questions in one turn, say only: Yeah, I think we have 15. Otherwise answer the one question, and sound unsure."
+```
+
+When the question appears, answer it with `Is it 90 gram A4? And do they have at least 10 packs?`
+
+Expected: the caller asks about the weight and the packs in separate turns.
+
 ### An answer that isn't the owner's
 
 ```sh
