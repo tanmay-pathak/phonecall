@@ -143,7 +143,7 @@ test("pages carry strict headers and no secrets, and development files aren't se
     assert.match(res.headers.get("permissions-policy"), /microphone=\(\)/);
     assert.ok(!(await res.text()).includes(TOKEN));
   }
-  for (const path of ["/tsconfig.json", "/.assetsignore", "/worklet.d.ts", "/stage/call-page.js", "/dev/story.mjs", "/%2e%2e/package.json", "/index.html"]) assert.equal(await status("GET", path), 404, path);
+  for (const path of ["/tsconfig.json", "/.assetsignore", "/worklet.d.ts", "/dev/story.mjs", "/%2e%2e/package.json", "/index.html"]) assert.equal(await status("GET", path), 404, path);
 });
 
 test("the list has the calls, and an unknown call says so", async () => {

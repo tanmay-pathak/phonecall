@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { TOKEN, until } from "../tests/fakes.mjs";
-import { ask, converse, DESIGNS, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
+import { ask, converse, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
 import { AGENT_HZ, THEM_HZ } from "./tones.mjs";
 
-const w = await startPreview("script");
+const w = await startPreview();
 const browser = await chromium.launch({ args: ["--autoplay-policy=user-gesture-required"] });
 const problems = [];
 const step = (text) => console.log(`ok  ${text}`);
@@ -161,15 +161,16 @@ try {
   assert.deepEqual(requests.filter((r) => new URL(r).host !== host || r.includes(TOKEN)), []);
   assert.deepEqual(problems, []);
   step("signing out works, with no page errors, outside requests or token in a URL");
-  for (const design of DESIGNS) await checkLayout(design);
+  await checkLayout();
+  await checkBrief();
 } finally {
   await browser.close();
   await w.stop();
 }
 
-// What both designs must get right, on a phone and on a computer.
-async function checkLayout(design) {
-  const w = await startPreview(design);
+// What must be right on a phone and on a computer.
+async function checkLayout() {
+  const w = await startPreview();
   try {
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     // Stands in for a phone keyboard, which covers the page and changes only the visual viewport.
@@ -215,7 +216,7 @@ async function checkLayout(design) {
         assert.ok(gap > 100, `${name} is ${gap}px from Hang up`);
       }
     });
-    step(`${design}: words being spoken have a name, and Hang up is away from the sound buttons`);
+    step(`words being spoken have a name, and Hang up is away from the sound buttons`);
 
     await ask(c, QUESTION, 0);
     await each(async (p) => {
@@ -228,7 +229,7 @@ async function checkLayout(design) {
     assert.ok(Math.abs(a.width - form.width) < 1 && form.width > 300, `the answer box is ${a.width}px of ${form.width}px`);
     assert.ok(s.y >= a.y + a.height, "Send answer is below the answer box");
     const panel = await pages[1].evaluate(() => {
-      const [q, column] = [".question", ".question"].map((x, i) => (i ? document.querySelector(x).closest(".dock, .stage") : document.querySelector(x)).getBoundingClientRect());
+      const [q, column] = [".question", ".dock"].map((x) => document.querySelector(x).getBoundingClientRect());
       return [q.left - column.left, column.right - q.right];
     });
     assert.ok(Math.abs(panel[0] - panel[1]) <= 2 && panel[0] > 8, `the question panel is inset evenly: ${panel}`);
@@ -241,8 +242,6 @@ async function checkLayout(design) {
           const r = x.getBoundingClientRect();
           return [r.top + 2, r.bottom - 2].every((y) => x.contains(document.elementFromPoint(r.left + r.width / 2, y)));
         }));
-      const [brief, end] = [await box(pages[1].locator("details")), await box(pages[1].getByRole("button", { name: "Hang up" }))];
-      assert.ok(brief.y >= end.y + end.height || brief.x >= end.x + end.width, `the brief is clear of Hang up at ${height}px`);
     }
 
     await answerBox.tap();
@@ -261,7 +260,7 @@ async function checkLayout(design) {
       assert.equal(await row.count(), 1);
       assert.equal(await p.getByRole("heading", { name: QUESTION }).count(), 0);
     });
-    step(`${design}: a waiting question shows once, can be answered above a phone keyboard, and joins the transcript with its answer`);
+    step(`a waiting question shows once, can be answered above a phone keyboard, and joins the transcript with its answer`);
 
     await ask(c, "Is Dr. Osei okay?", 0);
     await each((p) => p.getByRole("log").getByText("The time ran out.").waitFor({ timeout: 25_000 }));
@@ -275,7 +274,132 @@ async function checkLayout(design) {
     await each((p) => p.getByRole("log").getByRole("listitem").filter({ hasText: "Can Robin arrive early?" }).getByText("The call ended first.").waitFor());
     stopAudio();
     assert.deepEqual(problems, []);
-    step(`${design}: a question that runs out of time, or that the call outlives, is in the transcript as not answered`);
+    step(`a question that runs out of time, or that the call outlives, is in the transcript as not answered`);
+  } finally {
+    await w.stop();
+  }
+}
+
+// The brief shows whole lines only, all of it can be read, and a question takes its place without changing the owner's choice.
+async function checkBrief() {
+  const w = await startPreview();
+  const LONG = Array.from({ length: 60 }, (_, i) => `Fact ${i + 1}: Robin is free on weekday mornings, and would like Dr. Osei if there is a choice.`).join("\n");
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.on("pageerror", (e) => problems.push(e.message));
+    await page.goto(w.url);
+    await page.getByLabel("Token").fill(TOKEN);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("heading", { name: "Calls" }).waitFor();
+    const details = page.locator("details.brief");
+    const more = page.getByRole("button", { name: "Read the whole brief" });
+    const short = page.getByRole("button", { name: "Read the brief" });
+    const dialog = page.getByRole("dialog", { name: "The brief" });
+    const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const checkText = async (long, at) => {
+      await settle();
+      const t = await page.locator(".brief-text").evaluate((el) => {
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        const { bottom, height } = el.getBoundingClientRect();
+        const head = el.closest(".call-head");
+        return { lines: height / line, hidden: el.scrollHeight - el.clientHeight, bottom, dock: document.querySelector(".dock").getBoundingClientRect().top, headScrolls: head.scrollHeight - head.clientHeight };
+      });
+      const about = `${at}: ${JSON.stringify(t)}`;
+      assert.ok(Math.abs(t.lines - Math.round(t.lines)) < 0.05 && t.lines > 1.9, `whole lines at ${about}`);
+      assert.ok(t.bottom <= t.dock && t.headScrolls <= 1, `the brief is clear of the dock at ${about}`);
+      assert.equal(await more.isVisible(), t.hidden > 1, `a button when text is hidden at ${about}`);
+      if (long) assert.ok(t.hidden > 1, `the long brief is cut at ${about}`);
+    };
+    const checkDialog = async (button, brief) => {
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      assert.equal(await dialog.locator(".brief-all").textContent(), brief);
+      const text = dialog.getByRole("region");
+      const left = () => text.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+      const hint = dialog.getByText("Scroll down for the rest.");
+      if ((await left()) > 2) {
+        assert.ok(await hint.isVisible());
+        await page.keyboard.press("End");
+        await until("the end of the brief, by keyboard", async () => (await left()) < 2);
+        await page.keyboard.press("Home");
+        await until("the start of the brief", async () => text.evaluate((el) => el.scrollTop === 0));
+        await text.hover();
+        await page.mouse.wheel(0, 100_000);
+        await until("the end of the brief, by mouse", async () => (await left()) < 2);
+      }
+      await until("no scroll hint at the end", async () => !(await hint.isVisible()));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    };
+
+    for (const [name, brief] of [["short", undefined], ["long", LONG]]) {
+      const c = await startCall(w, undefined, brief);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${w.url}calls/${c.id}`);
+      await converse(c);
+      await page.getByText("Okay, I've got Tuesday").waitFor();
+      const whole = await page.locator(".brief-text").textContent();
+      for (const height of [900, 720, 600]) {
+        await page.setViewportSize({ width: 1440, height });
+        await checkText(brief === LONG, `${name}, ${height}px`);
+      }
+      if (brief === LONG) await checkDialog(more, whole);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await checkText(brief === LONG, `${name}, phone`);
+
+      let asked = 0;
+      for (const open of [true, false]) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        if ((await details.evaluate((el) => el.open)) !== open) await details.locator("summary").click();
+        const reading = open && brief === LONG;
+        if (reading) await more.click();
+        await ask(c, `Question ${++asked}: is Dr. Osei okay?`, 0);
+        await short.waitFor();
+        if (reading) {
+          assert.equal(await dialog.isVisible(), false, "a question isn't covered by the brief");
+          assert.ok(await short.evaluate((el) => el === document.activeElement), "keyboard focus stays on the brief");
+        }
+        assert.equal(await details.isVisible(), false);
+        for (const height of [900, 720]) {
+          await page.setViewportSize({ width: 1440, height });
+          await settle();
+          const head = await page.locator(".call-head").evaluate((el) => el.scrollHeight - el.clientHeight);
+          assert.ok(head <= 1, `everything above the question fits at ${height}px`);
+          await checkDialog(short, whole);
+        }
+        await page.getByLabel("Your answer").fill("Yes.");
+        await page.getByRole("button", { name: "Send answer" }).click();
+        await details.waitFor();
+        assert.equal(await details.evaluate((el) => el.open), open, "the owner's choice is kept");
+        assert.equal(await short.isVisible(), false);
+      }
+    }
+    const c = await startCall(w, undefined, LONG);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${w.url}calls/${c.id}`);
+    await converse(c);
+    await page.getByText("Okay, I've got Tuesday").waitFor();
+    if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
+    await settle();
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await settle();
+    await ask(c, QUESTION, 0);
+    await short.waitFor();
+    await page.waitForTimeout(300);
+    const fromEnd = () => page.evaluate(() => document.documentElement.scrollHeight - scrollY - innerHeight);
+    assert.ok((await fromEnd()) < 80, `the transcript still follows the call, ${await fromEnd()}px from the end`);
+    await page.evaluate(() => scrollTo(0, 0));
+    await settle();
+    await c.say("Are you still there?");
+    const jump = page.getByRole("button", { name: "Jump to latest" });
+    await jump.waitFor();
+    await jump.click({ timeout: 2000 });
+    await until("the newest line", async () => (await fromEnd()) < 80);
+    assert.deepEqual(problems, []);
+    step("the brief never shows part of a line, can be read in full by mouse and keyboard, and comes back as it was after a question");
   } finally {
     await w.stop();
   }

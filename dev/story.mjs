@@ -1,26 +1,9 @@
 // A made-up call, played through the real Worker with Twilio and xAI faked. Every name and number is invented.
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Response, startWorker, until } from "../tests/fakes.mjs";
 import { playTones } from "./tones.mjs";
 
-const here = (path) => fileURLToPath(new URL(path, import.meta.url));
-
-export const DESIGNS = ["script", "stage"];
-
-// Only the "script" design is in web/, so only it can be deployed. "stage" replaces two files in a temporary copy.
-export function startPreview(design, port) {
-  if (!DESIGNS.includes(design)) throw new Error(`the design must be one of: ${DESIGNS.join(", ")}`);
-  let assets = here("../web");
-  if (design !== "script") {
-    assets = mkdtempSync(join(tmpdir(), "phonecall-"));
-    cpSync(here("../web"), assets, { recursive: true });
-    cpSync(here(`./${design}`), assets, { recursive: true });
-  }
-  return startWorker({ assets, port, speed: 1 });
-}
+export const startPreview = (port) => startWorker({ assets: fileURLToPath(new URL("../web", import.meta.url)), port, speed: 1 });
 
 const BRIEF = `Move Robin's cleaning at Bright Smile Dental from Thursday at 2pm to any weekday morning next week.
 Robin's date of birth is March 3, 1990, if they need it.

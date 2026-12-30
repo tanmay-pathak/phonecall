@@ -1,4 +1,4 @@
-import { hangupControl, listenControl, questionCards, reportSection, transcript } from "./call-controls.js";
+import { briefControl, hangupControl, listenControl, questionCards, reportSection, transcript } from "./call-controls.js";
 import { clock, duration, exchange, note, phone, statusText } from "./call-text.js";
 import { h, setText } from "./dom.js";
 
@@ -10,11 +10,11 @@ export function callPage(root, ctx) {
   const status = h("span", { role: "status" });
   const elapsed = h("span", { className: "elapsed" });
   const offline = h("p", { className: "offline", role: "status" });
-  const brief = h("p", { className: "brief-text" });
   const bars = [0, 1].map(() => h("i", {}));
   const names = [h("span", {}, "Them"), h("span", {})];
   const levels = h("div", { className: "levels", "aria-hidden": "true" }, ...bars.map((bar, i) => h("div", {}, names[i], h("b", {}, bar))));
 
+  const brief = briefControl(ctx, matchMedia("(min-width: 900px)").matches);
   const listen = listenControl(ctx);
   const questions = questionCards(ctx);
   const hangup = hangupControl(ctx);
@@ -34,7 +34,7 @@ export function callPage(root, ctx) {
   });
 
   const dock = h("div", { className: "dock" }, questions.el, h("div", { className: "dock-row" }, listen.el, levels));
-  // On a wide screen the header sits above the dock, and has to leave room for a question.
+  // The brief and the button to the latest line have to stay clear of it, and a question makes it taller.
   new ResizeObserver(() => root.style.setProperty("--dock", `${dock.offsetHeight}px`)).observe(dock);
 
   root.append(
@@ -48,14 +48,13 @@ export function callPage(root, ctx) {
         number,
         h("p", { className: "call-status" }, status, " ", elapsed),
         offline,
-        h("details", { className: "brief" }, h("summary", {}, "The brief"), brief),
+        brief.el,
         hangup.el,
       ),
       h("div", { className: "call-body" }, report.el, script.el),
       dock,
     ),
   );
-  if (matchMedia("(min-width: 900px)").matches) /** @type {HTMLDetailsElement} */ (root.querySelector("details")).open = true;
   player.onLevels = () => bars.forEach((bar, i) => (bar.style.transform = `scaleX(${Math.min(1, Math.sqrt(player.levels[i])).toFixed(3)})`));
 
   function update() {
@@ -63,12 +62,11 @@ export function callPage(root, ctx) {
     if (!call) return;
     setText(number, phone(call.to));
     setText(status, statusText(call.status));
-    setText(brief, call.brief);
     setText(names[1], call.agentName);
     root.dataset.status = call.status;
     levels.hidden = player.state !== "playing" && player.state !== "muted";
     setText(offline, ctx.connection() === "retrying" ? "Connection lost. Reconnecting, and nothing will be missed." : "");
-    for (const part of [report, script, questions, listen, hangup]) part.update();
+    for (const part of [brief, report, script, questions, listen, hangup]) part.update();
     tick();
   }
 

@@ -186,6 +186,55 @@ export function hangupControl({ state, hangup }) {
   return { el, update };
 }
 
+/**
+ * What the caller was asked to do. It shows as many whole lines as fit, and a dialog has all of it.
+ * While a question needs the room, only a button for the dialog is left, so the owner's choice to open or close it stays as it was.
+ * @param {CallContext} ctx @param {boolean} open @returns {Part}
+ */
+export function briefControl({ state }, open) {
+  const text = h("p", { className: "brief-text" });
+  const more = h("button", { type: "button", className: "brief-more", hidden: true, "aria-haspopup": "dialog", on: { click: read } }, "Read the whole brief");
+  const summary = h("summary", {}, "The brief");
+  const details = h("details", { className: "brief", open }, summary, text, more);
+  const short = h("button", { type: "button", className: "brief-short", hidden: true, "aria-haspopup": "dialog", on: { click: read } }, "Read the brief");
+
+  const all = h("div", { className: "brief-all", tabIndex: 0, role: "region", "aria-labelledby": "brief-title", on: { scroll: hint } });
+  const below = h("p", { className: "hint brief-below" }, "Scroll down for the rest.");
+  const close = h("button", { type: "button", on: { click: () => dialog.close() } }, "Close");
+  const dialog = h("dialog", { className: "brief-dialog", "aria-labelledby": "brief-title" }, h("h2", { id: "brief-title" }, "The brief"), all, h("div", { className: "brief-foot" }, below, close));
+  const el = h("div", { className: "brief-control" }, details, short, dialog);
+
+  function read() {
+    dialog.showModal();
+    all.scrollTop = 0;
+    hint();
+  }
+  function hint() {
+    // Keeps its space, so the text doesn't move when the end is reached.
+    below.style.visibility = all.scrollHeight - all.scrollTop - all.clientHeight > 2 ? "visible" : "hidden";
+  }
+  const fit = () => (more.hidden = !details.open || text.scrollHeight - text.clientHeight < 2);
+  new ResizeObserver(fit).observe(text);
+  new ResizeObserver(hint).observe(all);
+
+  function update() {
+    setText(text, state.call?.brief ?? "");
+    setText(all, state.call?.brief ?? "");
+    const asking = !state.over && [...state.questions.values()].some((q) => q.status !== "answered");
+    if (asking !== details.hidden) {
+      // A new question matters more than the brief, which would cover it. Closing puts the focus back on the button.
+      if (asking && dialog.open) dialog.close();
+      const focused = el.contains(document.activeElement) && !dialog.open;
+      details.hidden = asking;
+      short.hidden = !asking;
+      el.dataset.short = String(asking);
+      if (focused) (asking ? short : summary).focus();
+    }
+    fit();
+  }
+  return { el, update };
+}
+
 /** @param {CallContext} ctx @returns {Part} */
 export function reportSection({ state }) {
   const el = h("section", { className: "report", "aria-label": "Report", hidden: true });
@@ -241,13 +290,15 @@ export function transcript({ state }, row) {
     jump.hidden = true;
     page().scrollTop = page().scrollHeight;
   }
-  // Only scrolling up stops the page from following. Growing content also fires this event, without moving the page up.
+  // Only scrolling up stops the page from following. The browser also moves the page when something on it changes size.
   let top = 0;
+  let height = 0;
   addEventListener(
     "scroll",
     () => {
-      following = atEnd() || (following && page().scrollTop >= top);
+      following = atEnd() || (following && (page().scrollTop >= top || page().scrollHeight !== height));
       top = page().scrollTop;
+      height = page().scrollHeight;
       if (following) jump.hidden = true;
     },
     { passive: true },

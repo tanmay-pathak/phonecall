@@ -48,11 +48,11 @@
   font-weight: 600;
 }
 
-.brief {
+.brief-control {
   grid-area: 1 / 2;
 }
 
-.brief[open] {
+.brief-control:has(.brief[open]:not([hidden])) {
   grid-area: 3 / 1 / 4 / -1;
 }
 
@@ -62,10 +62,42 @@
 }
 
 .brief-text {
-  max-height: 40dvh;
-  overflow: auto;
+  /* Whole lines only. The button below it opens the rest. */
+  max-height: round(down, 40dvh, 1lh);
+  overflow: clip;
   color: var(--soft);
   white-space: pre-line;
+}
+
+.brief-more,
+.brief-short {
+  padding-inline: 0;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.brief-short {
+  font-weight: 400;
+}
+
+.brief-dialog {
+  width: min(40rem, calc(100vw - 2.5rem));
+}
+
+.brief-all {
+  max-height: max(3lh, round(down, 100dvh - 16rem, 1lh));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.brief-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
 }
 
 .call-body {
@@ -176,7 +208,7 @@
 
 .jump {
   position: sticky;
-  bottom: 9rem;
+  bottom: calc(var(--dock, 9rem) + 0.75rem);
   display: block;
   margin: 1rem auto 0;
   background: var(--paper);
@@ -407,7 +439,7 @@
     position: sticky;
     top: 0;
     align-self: start;
-    grid-template: auto auto auto minmax(6rem, 1fr) / 1fr auto;
+    grid-template: auto / 1fr auto;
     max-height: calc(100dvh - var(--dock, 0px));
     padding: 2rem 2rem 1rem;
     overflow: auto;
@@ -426,17 +458,22 @@
     font-size: 1.1875rem;
   }
 
-  .brief,
-  .brief[open] {
+  .brief-control,
+  .brief-control:has(.brief[open]:not([hidden])) {
     grid-area: 4 / 1 / 5 / -1;
-    align-self: stretch;
-    min-height: 0;
-    margin-top: 0.75rem;
-    overflow: auto;
   }
 
+  .brief-control[data-short="true"] {
+    grid-area: 1 / 2;
+  }
+
+  .call-head:has([data-short="true"]) {
+    padding-block: 1.25rem 0;
+  }
+
+  /* What is left after the dock and the rest of the header, which is at most 22rem. */
   .brief-text {
-    max-height: none;
+    max-height: max(2lh, round(down, 100dvh - var(--dock, 0px) - 22rem, 1lh));
   }
 
   .offline {

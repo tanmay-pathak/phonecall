@@ -199,7 +199,7 @@ Running `npm run setup` again replaces the xAI registration and SIP credentials.
 
 Deploy between calls, because a deploy can hang up a live call.
 
-`npm run preview` starts the web app on `http://localhost:8788` with a made-up call in progress, and prints the token to sign in with. `npm run preview stage` shows a second design for the call page. That design and the made-up call are in `dev/`, which is never deployed.
+`npm run preview` starts the web app on `http://localhost:8788` with a made-up call in progress, and prints the token to sign in with. The made-up call is in `dev/`, which is never deployed.
 
 `npm run check:browser` opens the pages in Chromium, follows a fake call, and checks that its sound can be heard. It isn't part of `npm run verify`, because it needs a browser. Install one with `npx playwright-core install chromium`.
 
