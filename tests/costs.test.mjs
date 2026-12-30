@@ -250,7 +250,12 @@ test("waiting for a price doesn't delay deleting the recording or settling the m
   await nextLookup(c);
   assert.equal(await recording(), "saved");
 
-  // The recording is due long before the next lookup.
+  // The recording is due before the next lookup, so the alarm is set for the recording.
+  await until("a lookup that is minutes away", async () => (await c.stub.alarmAt()) > Date.now() + 40_000);
+  await c.stub.expireRecording(20_000);
+  await c.restart();
+  await nextLookup(c);
+  await until("the recording's turn", async () => (await c.stub.alarmAt()) < Date.now() + 21_000);
   await c.stub.expireRecording();
   await c.restart();
   await open(c);

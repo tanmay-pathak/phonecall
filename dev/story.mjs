@@ -17,7 +17,7 @@ const REPORT = {
   follow_ups: ["Bring the new insurance card."],
 };
 
-const summary = () => Response.json({ choices: [{ message: { content: JSON.stringify(REPORT) } }] });
+const summary = () => Response.json({ choices: [{ message: { content: JSON.stringify(REPORT) } }], usage: { cost_in_usd_ticks: 31_250_000 } });
 
 export async function startCall(w, to = "+14155550123", brief = BRIEF, answerTimeout = 60) {
   return w.call({ summary }, { to, brief, for: "Robin", answer_timeout: answerTimeout, record: true });

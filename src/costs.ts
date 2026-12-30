@@ -292,7 +292,7 @@ function twilioLines(s: Saved, job: Job): CostLine[] {
     if (price && "micros" in price) return { ...line, state: "billed", micros: price.micros, detail: "" };
     if (price) return { ...line, state: "unavailable", detail: `Twilio bills this account in ${price.other}, not in US dollars.` };
     if (s.lookupAt !== null) return { ...line, state: "waiting", detail: "" };
-    return { ...line, state: "unavailable", detail: job.answeredAt ? "Twilio never reported a price." : "Twilio reported no price. Nobody answered this call." };
+    return { ...line, state: "unavailable", detail: job.answeredAt || job.xaiCallId ? "Twilio never reported a price." : "Twilio reported no price. Nobody answered this call." };
   };
   const lines = [priced(job.simulate ? "Call to the test callee" : "Phone call", s.parent), ...legs(s.children, job).map((price) => priced("Connection to xAI", price))];
   if (s.stream) {

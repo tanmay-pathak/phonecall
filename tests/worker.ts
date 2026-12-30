@@ -55,10 +55,10 @@ export class CallJob extends RealCallJob {
     if (recorder.lastAudioAt !== null) recorder.lastAudioAt -= 11_000;
   }
 
-  // As if the 30 days had passed. Restart the object to load it.
-  expireRecording() {
+  // As if the 30 days had passed, or will soon. Restart the object to load it.
+  expireRecording(inMs = -1) {
     const { kv } = this.ctx.storage;
-    kv.put("recording", { ...kv.get<object>("recording"), deleteAt: Date.now() - 1 });
+    kv.put("recording", { ...kv.get<object>("recording"), deleteAt: Date.now() + inMs });
   }
 
   // As if the call was made before there were recordings.

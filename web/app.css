@@ -196,7 +196,7 @@ textarea {
 
 .calls a {
   display: grid;
-  grid-template: "number status" auto "brief brief" auto "time cost" auto / 1fr auto;
+  grid-template: "number status" auto "brief brief" auto "time cost" auto / auto minmax(0, 1fr);
   gap: 0.1rem 1rem;
   padding: 0.85rem 0.25rem;
   border-bottom: 1px solid var(--rule);
@@ -215,6 +215,7 @@ textarea {
 .calls-status {
   grid-area: status;
   align-self: center;
+  justify-self: end;
   font-weight: 600;
 }
 

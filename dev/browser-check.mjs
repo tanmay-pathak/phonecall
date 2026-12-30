@@ -3,7 +3,7 @@
 // It needs a browser once: npx playwright-core install chromium
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { TOKEN, until } from "../tests/fakes.mjs";
+import { price, Response, TOKEN, until } from "../tests/fakes.mjs";
 import { ask, converse, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
 import { AGENT_HZ, sendTones, THEM_HZ } from "./tones.mjs";
 
@@ -164,6 +164,7 @@ try {
   await checkLayout();
   await checkBrief();
   await checkRecording();
+  await checkCosts();
 } finally {
   await browser.close();
   await w.stop();
@@ -393,6 +394,57 @@ async function checkRecording() {
     assert.deepEqual(await c.stub.recordingRows(), []);
     assert.deepEqual(problems, []);
     step("a recording can be downloaded, kept, and deleted after a confirmation, and a signed-out page asks for the token");
+  } finally {
+    await w.stop();
+  }
+}
+
+// A finished call and the list show what it cost, on a phone.
+async function checkCosts() {
+  const w = await startPreview();
+  try {
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const page = await phone.newPage();
+    page.on("pageerror", (e) => problems.push(e.message));
+    const c = await startCall(w);
+    let ready = false;
+    c.fakes.price = () => Response.json(price(ready ? "-0.04200" : null));
+    await c.connect();
+    const stream = await c.openStream();
+    await c.say("Hello?");
+    await c.stub.age(136_000);
+    await page.goto(`${w.url}calls/${c.id}`);
+    await page.getByLabel("Token").fill(TOKEN);
+    await page.getByRole("button", { name: "Sign in" }).tap();
+    await page.getByText("On the call").waitFor();
+    const costs = page.getByRole("region", { name: "Cost" });
+    assert.equal(await costs.count(), 0);
+    stream.send({ event: "stop" });
+    await c.twilio("completed", { CallDuration: "136" });
+    await costs.getByText("partly estimated, waiting for Twilio").first().waitFor();
+    const row = (label) => costs.getByRole("listitem").filter({ hasText: label });
+    assert.match(await row("Phone call").innerText(), /Waiting for Twilio/);
+    ready = true;
+    await c.stub.age(60_000);
+    await c.stub.fireAlarm();
+    await row("Phone call").getByText("$0.0420").waitFor({ timeout: 20_000 });
+    assert.match(await row("Phone call").innerText(), /billed/);
+    assert.match(await row("Copy of the audio").innerText(), /\$0\.0132\s+estimated/);
+    assert.match(await row("Caller's voice").innerText(), /\$0\.1\d{3}\s+estimated/);
+    assert.match(await row("Writing the report").innerText(), /\$0\.0031\s+billed/);
+
+    const top = async (locator) => (await locator.boundingBox()).y;
+    const order = [page.getByRole("region", { name: "Report", exact: true }), costs, costs.locator(".cost-total"), row("Phone call"), page.getByRole("region", { name: "Conversation" })];
+    const tops = await Promise.all(order.map(top));
+    assert.deepEqual(tops, [...tops].sort((a, b) => a - b), "the report, then the total, then the lines");
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    assert.ok(await fits(), "no sideways scrolling");
+    const total = await costs.locator(".cost-total strong").innerText();
+    await page.getByRole("link", { name: "All calls" }).tap();
+    await page.getByRole("listitem").getByText(total).waitFor();
+    assert.ok(await fits(), "no sideways scrolling in the list");
+    assert.deepEqual(problems, []);
+    step("a finished call shows what it cost, marks each amount, and fills in a late price");
   } finally {
     await w.stop();
   }
