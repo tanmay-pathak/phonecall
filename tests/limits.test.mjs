@@ -172,6 +172,22 @@ test("a cancelled call keeps its reservation until Twilio confirms, because they
   assert.deepEqual([minutes, settled], [0, 1]);
 });
 
+test("a late final callback that can't settle is tried again by the alarm", async () => {
+  const c = await w.call();
+  await c.twilio("ringing");
+  await w.mcp("phonecall_hangup", { job_id: c.id });
+  await c.stub.fireAlarm();
+  await c.done();
+  await until("the ending's alarm to be cleared", async () => (await c.stub.alarmAt()) === null);
+  await w.registry.failNextSettle();
+  await c.twilio("canceled").catch(() => {});
+  assert.equal((await held(w, c)).settled, 0);
+  assert.ok(await c.stub.alarmAt(), "a retry is scheduled");
+  await c.stub.fireAlarm();
+  await until("the reservation to settle", async () => (await held(w, c)).settled);
+  assert.equal((await held(w, c)).minutes, 0);
+});
+
 test("a call interrupted by a restart settles once its phone leg is ended", async () => {
   const c = await w.call();
   await c.connect();

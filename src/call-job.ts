@@ -353,6 +353,8 @@ export class CallJob extends DurableObject<Env> {
       // Twilio can place a call even when the dial request fails.
       else await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
       await this.save();
+      // A finished job has no alarm left, so set one in case settling fails.
+      if (this.job.status === "done") await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
       await this.settle();
       return;
     }
@@ -910,7 +912,7 @@ export class CallJob extends DurableObject<Env> {
 
   // ---- Wrap-up ----
 
-  // Reports the minutes used, once the phone call is known to be over. Until then the reservation stays, and it expires by itself.
+  // Reports the minutes used, once the phone call is known to be over. Until then the reservation stays. Its slot frees itself later, but its minutes count for the whole day.
   private async settle() {
     const minutes = this.minutesUsed(this.job!);
     if (minutes !== null) await this.registry().settle(this.job!.id, minutes);

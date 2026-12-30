@@ -55,6 +55,20 @@ export class CallJob extends RealCallJob {
 }
 
 export class Registry extends RealRegistry {
+  private failSettle = false;
+
+  failNextSettle() {
+    this.failSettle = true;
+  }
+
+  settle(id: string, minutes: number) {
+    if (this.failSettle) {
+      this.failSettle = false;
+      throw new Error("test settle failure");
+    }
+    super.settle(id, minutes);
+  }
+
   age(id: string, ms: number) {
     this.ctx.storage.sql.exec(`UPDATE jobs SET created_at = created_at - ? WHERE id = ?`, ms, id);
   }

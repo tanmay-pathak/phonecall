@@ -64,7 +64,7 @@ export class Registry extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`DELETE FROM jobs WHERE id = ?`, id);
   }
 
-  // A job that never reported back stops counting as a live call here. Its reserved minutes still count for its day.
+  // Marks jobs that never reported back as done in the list. Their slot is free by then, but their reserved minutes still count for their day.
   private closeLostJobs(now: number) {
     this.ctx.storage.sql.exec(`UPDATE jobs SET status = 'done' WHERE status != 'done' AND id IN (SELECT id FROM reservations WHERE settled = 0 AND hold_until <= ?)`, now);
   }
