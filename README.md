@@ -230,7 +230,7 @@ The list in `src/area-codes.ts` comes from the North American Numbering Plan Adm
 
 ## Development
 
-`npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls. They can't show how the voice agent behaves, so after a deploy that changes prompts or tools, run the [live checks](docs/live-checks.md).
+`npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls. They can't show how the voice agent behaves. The [live checks](docs/live-checks.md) can, but each one costs money, so run one only when the owner asks.
 
 Deploy between calls, because a deploy can hang up a live call.
 

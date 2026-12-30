@@ -31,4 +31,4 @@ To run one test, use `node --test --test-name-pattern="watch" tests/call.test.mj
 - `w.signIn()`, `w.browse()` and `w.socket()` act as a browser. `c.openStream()` acts as Twilio's copy of the audio.
 - `tests/worker.ts` wraps the Worker so tests can seed storage, restart an object and fire its alarm. It runs `setTimeout` and request timeouts 20 times faster. Alarms keep real time, so tests fire them with `fireAlarm()`.
 
-The fakes can't show how real Twilio, xAI or audio behave. Say so when a change depends on that, and point to `docs/live-checks.md`, which a person runs after a deploy.
+The fakes can't show how real Twilio, xAI or audio behave. Say so when a change depends on that, and point to `docs/live-checks.md`. Those checks cost money and are run only when the owner asks.

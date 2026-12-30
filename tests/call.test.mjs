@@ -373,7 +373,7 @@ test("the caller is told to ask before it accepts anything that the brief or an 
   await c.connect();
   const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
   assert.match(critical, /Agree only to what the brief or a clear answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
-  assert.match(critical, /may ask what else they have.*If no clear answer comes, don't commit/);
+  assert.match(critical, /may ask what else they have.*don't accept it/);
 });
 
 test("a point can be asked about twice, and a third time isn't sent to the owner", async () => {
@@ -1082,12 +1082,22 @@ test("the caller is told to introduce itself first, even to someone who has alre
 test("the caller is told to keep its intentions to itself, and to say goodbye to a person", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /hears EVERY word you say.*NEVER announce that you're staying quiet, waiting for them or hanging up/);
-  assert.match(c.instructions(), /Skip the goodbye only when you hang up on a recording/);
+  assert.match(c.instructions(), /hears EVERY word you say.*NEVER mention tools.*or announce that you're staying quiet, waiting for them or hanging up/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   const description = (name) => tools.find((t) => t.name === name).description;
   assert.match(description("stay_quiet"), /no words before or after it/);
-  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it/);
+  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it.*With a recording, no goodbye is needed/);
+});
+
+test("the caller is told to keep its owner's limits to itself, whether they come from the brief or an answer", async () => {
+  const c = await askingCall({ principal: "Robin", brief: "Order a cake. Up to 60 dollars in total is fine. Check before agreeing to more." });
+  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
+  assert.match(critical, /NEVER reveal or hint at Robin's budget, limits, fallback options or what you may accept, from the brief or an answer, not even that a price is under, over or within a limit/);
+  assert.match(critical, /If they ask, say you can't share that\. State a limit only if you're clearly told to/);
+  assert.match(c.instructions(), /Only share what the brief.*only when it's needed and not private/);
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes, up to 70" });
+  await until("the answer", () => c.answersGiven().length === 1);
+  assert.match(c.outputs().at(-1).note, /Keep any limit or fallback in it to yourself, unless it clearly says to tell them/);
 });
 
 test("the caller is told not to fill gaps in the brief with likely details", async () => {
