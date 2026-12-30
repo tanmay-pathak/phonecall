@@ -14,6 +14,8 @@ const JOIN_MS = 20_000;
 const VOICE_CLOSED_GRACE_MS = 3_000;
 const HANGUP_CHECK_MS = 10_000;
 const FINALIZE_RETRY_MS = 60_000;
+// Hang up when the agent presses keys in answer to the same phone menu prompt this many times.
+const MAX_SAME_PROMPT = 4;
 
 export interface StartInput {
   id: string;
@@ -35,6 +37,8 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, M
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const isObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 const send = (ws: WebSocket | null, msg: unknown) => ws?.send(JSON.stringify(msg));
+
+const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 // xAI doesn't document the arguments of its send_dtmf tool, so accept any likely field. Null means unknown.
 function pressedKeys(args: Record<string, any>): string | null {
@@ -63,6 +67,10 @@ export class CallJob extends DurableObject<Env> {
   openerTimer: ReturnType<typeof setTimeout> | null = null;
   quietTimer: ReturnType<typeof setTimeout> | null = null;
   queue: Answer[] = [];
+  // Everything heard since the last keypress. Menu steps can share an ending, like "press 1 to confirm".
+  unansweredPrompt = "";
+  // How often each prompt was answered with a keypress.
+  promptPresses = new Map<string, number>();
   waiters = new Set<() => void>();
   seenTypes = new Set<string>();
   finalizing: Promise<void> | null = null;
@@ -423,7 +431,9 @@ export class CallJob extends DurableObject<Env> {
           .map((c: any) => c.transcript ?? "")
           .join(" ")
           .trim();
-        if (text) this.emit("said", { who: "them", text });
+        if (!text) break;
+        this.emit("said", { who: "them", text });
+        this.unansweredPrompt = normalize(`${this.unansweredPrompt} ${text}`);
         break;
       }
       case "input_audio_buffer.speech_started":
@@ -465,6 +475,7 @@ export class CallJob extends DurableObject<Env> {
       case "send_dtmf":
         // xAI sends the tones itself and expects no reply.
         this.emit("dtmf", isObject(parsed) ? parsed : { value: typeof parsed === "string" || Array.isArray(parsed) ? parsed : argsJson });
+        this.countPress();
         return;
       case "request_input": {
         const id = `q${this.questions().length + 1}`;
@@ -552,6 +563,15 @@ export class CallJob extends DurableObject<Env> {
     this.emit("input_timeout", { id });
     this.queue.push({ question: q.question, answer: null, note: `${this.job.principal} didn't answer in time. Say you'll have to get back to them on that part and keep going.` });
     this.flush();
+  }
+
+  private countPress() {
+    const prompt = this.unansweredPrompt;
+    if (!prompt) return;
+    this.unansweredPrompt = "";
+    const presses = (this.promptPresses.get(prompt) ?? 0) + 1;
+    this.promptPresses.set(prompt, presses);
+    if (presses >= MAX_SAME_PROMPT) this.finish({ outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
   }
 
   // The first outcome wins if the agent ends the call more than once.
