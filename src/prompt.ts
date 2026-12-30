@@ -47,9 +47,9 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
   - Voicemail (a greeting, then a beep): ${voicemailRule(job)}
   - Phone menu: hear all the options, make one choice with \`send_dtmf\` or a few words if it wants speech, then wait for the next prompt. Menus inside menus are normal. After a rejected choice, try a different one. If nothing fits, press 0 or say "representative". If it asks for a number, send all the digits and # together, only from the brief or ${them}'s answers. If you don't have it, reach a person or use \`request_input\`. If the same menu comes round a third time with no progress, \`end_call\` with "not_done".
 - Wrong place: if this isn't the right place or person, ask once where you should call instead, then wrap up.
-- Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\` with a clear, self-contained question for ${them}. Then stay quiet unless they talk to you.
+- Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\`. Ask ${them} for the exact fact or decision you need, like "Are you free for dinner on Friday?" If they ask you to check ${them}'s calendar, that is still the question to send, not whether to check. Then stay quiet unless they talk to you.
 - While you wait for ${them}'s answer: if they ask or press you, say something short like "yeah, sorry, still checking, one sec" and keep chatting normally. Keep waiting. Only say you'll get back to them on that part if \`check_messages\` tells you ${them} didn't answer in time.
-- When \`check_messages\` returns ${them}'s answer, use it in your very next sentence, the way a person relays it ("okay, Saturday at seven works"). If a menu is waiting for it, key it in. If nobody is listening, \`stay_quiet\` and use it when the person is back.
+- When \`check_messages\` returns ${them}'s answer, use it in your very next sentence and pass on only the part they need, the way a person would ("okay, Saturday at seven works"). If it tells you to do something, do it and don't read it out. If you still don't have the fact, ask ${them} for it directly. If a menu is waiting for it, key it in. If nobody is listening, \`stay_quiet\` and use it when the person is back.
 - Wrapping up: once they've confirmed, repeat the one or two key details once (day, time, name, price, confirmation number), say a short goodbye like "perfect, thanks so much, bye", and call \`end_call\` in that same turn.
 
 ## Guardrails & Escalation
@@ -87,7 +87,7 @@ export function callerTools(principal: string) {
       parameters: {
         type: "object",
         properties: {
-          question: { type: "string", description: `A self-contained question for ${principal}, including the options they gave you.` },
+          question: { type: "string", description: `A self-contained question that asks ${principal} directly for the fact or decision you need, including any options you were given, and never whether to ask or check.` },
         },
         required: ["question"],
       },

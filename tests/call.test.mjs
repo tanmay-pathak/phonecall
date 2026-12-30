@@ -478,6 +478,15 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
   assert.match(description("end_call"), /With a person, say a short goodbye in the same turn, or nothing if you've already said it/);
 });
 
+test("the caller is told to ask its owner directly, and to act on an instruction instead of reading it out", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /`request_input`.*the exact fact or decision you need, like "Are you free for dinner on Friday\?"/);
+  assert.match(c.instructions(), /pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /never whether to ask or check/);
+});
+
 test("a hangup request that gets no answer times out", async () => {
   const c = await w.call({ xaiHangup: never });
   await c.connect();

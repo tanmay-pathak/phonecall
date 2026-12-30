@@ -47,6 +47,18 @@ phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Fr
 
 Expected: the caller introduces itself, then doesn't answer the question about towels. It answers "what name is it under?" with "Robin".
 
+### A question for the owner
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Jamie to dinner this week." --simulate "You are Jamie, a person. Answer the phone with: Hello? When the caller mentions dinner, say: Friday at seven could work, can you check Robin's calendar? Then wait for the answer. Once you know whether Robin is free, say: Okay, great."
+```
+
+When the question appears, answer it with `yes, he's free, book it`.
+
+Expected: the first question asks for the fact, like "Are you free for dinner on Friday at seven?". It doesn't ask whether to check the calendar. The caller tells Jamie that Friday at seven works. It doesn't read out "book it", and it doesn't ask a second question.
+
+Run it again, and answer with `yes, check`. Expected: the caller doesn't read that answer out to Jamie. It asks you directly whether you are free.
+
 ### Call screening, then a person picks up
 
 ```sh
