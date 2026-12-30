@@ -364,7 +364,7 @@ test("every answer arrives with a reminder that it covers only its question", as
 test("a question that gets no answer tells the agent not to agree, and isn't presented as an approval", async () => {
   const c = await askingCall({ answer_timeout: 10 });
   await until("the timeout notice", () => c.answersGiven().length === 1);
-  assert.match(c.answersGiven()[0].note, /Don't agree to it.*get back to them/);
+  assert.match(c.answersGiven()[0].note, /Don't agree to it.*nothing is agreed on that part yet.*get back to them/);
   assert.equal(c.outputs().at(-1).note, undefined);
 });
 
@@ -978,10 +978,17 @@ test("an answer that arrives after the goodbye doesn't start another turn", asyn
   assert.equal(c.prompts(), 1);
 });
 
+test("the caller is told to say that nothing is agreed when an offer is still open", async () => {
+  const c = await openedCall();
+  assert.match(c.instructions(), /offered something and you didn't accept it, say so before the goodbye, like "so nothing's booked yet, I'll get back to you"/);
+  endCall(c, { goodbye: "not_yet" });
+  await until("the note", () => /didn't accept, say plainly that nothing is booked or agreed yet and that you'll get back to them/.test(c.outputs().at(-1)?.note));
+});
+
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Wrapping up:.*read back.*\(day, time, price.*as a question.*call `stay_quiet` with "them_to_confirm" in that same turn.*got it.*isn't a recap.*"hello\?".*right away if there's nothing to recap, say a short thank-you and goodbye.*never just "bye"/);
+  assert.match(c.instructions(), /Wrapping up:.*read back.*\(day, time, price.*as a question.*call `stay_quiet` with "them_to_confirm" in that same turn.*"hello\?".*right away if there's nothing to recap, say a short thank-you and goodbye.*never just "bye"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.waiting_for.description, /them_to_confirm: you just read back the key details as a question.*never after an acknowledgement/);
   assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);

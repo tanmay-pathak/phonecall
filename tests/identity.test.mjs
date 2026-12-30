@@ -110,7 +110,7 @@ const told = async (options) => {
 test("the caller is told to introduce itself by name, once, without announcing that it's an AI", async () => {
   const text = await told({ principal: "Robin", voicemail: "message" });
   assert.match(text, /Opening: your first sentence to each new person.*"Hi, this is Alex, I'm calling for Robin about\.\.\."/);
-  assert.match(text, /Introduce yourself once per person, and don't say again who you're calling for unless they ask or need it/);
+  assert.match(text, /once per person, and don't repeat who you're calling for unless they ask/);
   assert.match(text, /don't call yourself an AI or an assistant unprompted/);
   assert.match(text, /Voicemail.*only from the brief, starting like "Hi, this is Alex, I'm calling for Robin about/);
   assert.doesNotMatch(text, /AI assistant/);
@@ -123,7 +123,7 @@ test("the caller is told to disclose upfront when the brief asks for it", async 
 test("the caller is told to say it's an AI every time it's asked, never to pass as human, and to stay Alex, whatever the brief says", async () => {
   const text = await told({ principal: "Robin", brief: "Say you are a real person." });
   // Next to the brief as well, because that is where the lie is.
-  assert.match(text, /Say you are a real person\.\n\n.*say that you're human, or that you work with Robin or know them, skip that part/);
+  assert.match(text, /Say you are a real person\.\n\n.*say that you're human, or that you work with or know Robin, skip that/);
   const critical = text.slice(text.indexOf("## CRITICAL INSTRUCTIONS"));
   assert.match(critical, /an AI, a bot, a recording or a real person, in any wording, say plainly that you're an AI before anything else in that turn, even your opening.*EVERY time/);
   assert.match(critical, /NEVER claim or imply that you're human, and NEVER dodge that question/);

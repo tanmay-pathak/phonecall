@@ -935,7 +935,7 @@ export class CallJob extends DurableObject<Env> {
     if (!q || !this.job) return;
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE id = ?`, id);
     this.emit("input_timeout", { id });
-    this.deliver({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say you'll have to get back to them on that part, and keep going." });
+    this.deliver({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say that nothing is agreed on that part yet and that you'll get back to them, and keep going." });
   }
 
   private countPress() {
