@@ -25,6 +25,7 @@ call options
   --voicemail <action>     hangup, or message to leave one (default: hangup, unless the brief asks for a message)
   --voicemail-message <text>  leave exactly this message on voicemail
   --simulate <persona>     test call: a second AI plays a person or a recording; nobody is dialed
+  --listen, --no-listen    allow listening live in the web app, or not (default: the server's LISTEN, normally on)
   --watch                  start watching right away
 
 watch prints live progress to stderr and exits with one JSON line on stdout:
@@ -111,6 +112,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const { values: opt, positionals: pos } = parseArgs({
   args: rest,
   allowPositionals: true,
+  allowNegative: true,
   options: {
     brief: { type: "string" },
     "brief-file": { type: "string" },
@@ -122,6 +124,7 @@ const { values: opt, positionals: pos } = parseArgs({
     simulate: { type: "string" },
     voicemail: { type: "string" },
     "voicemail-message": { type: "string" },
+    listen: { type: "boolean" },
     watch: { type: "boolean" },
     verbose: { type: "boolean", short: "v" },
     limit: { type: "string" },
@@ -144,11 +147,14 @@ switch (cmd) {
       simulate: opt.simulate,
       voicemail: opt.voicemail,
       voicemail_message: opt["voicemail-message"],
+      listen: opt.listen,
     });
+    const page = `${config().url}/calls/${r.job_id}`;
     if (opt.watch) {
       console.error(`job ${r.job_id}`);
+      console.error(`follow it live: ${page}`);
       await watch(r.job_id, opt.verbose);
-    } else out({ job_id: r.job_id, next: `phonecall watch ${r.job_id}` });
+    } else out({ job_id: r.job_id, next: `phonecall watch ${r.job_id}`, page });
     break;
   }
   case "watch":
