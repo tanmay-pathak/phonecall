@@ -9,9 +9,9 @@ export class ApiError extends Error {
   }
 }
 
-/** @param {string} method @param {string} path @param {unknown} [body] @returns {Promise<any>} */
-export async function api(method, path, body) {
-  const res = await fetch(`/app${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+/** @param {string} method @param {string} path @param {unknown} [body] @param {AbortSignal} [signal] @returns {Promise<any>} */
+export async function api(method, path, body, signal) {
+  const res = await fetch(`/app${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body), signal });
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, data?.error ?? `HTTP ${res.status}`, Number(res.headers.get("Retry-After")));
   return data;
@@ -19,7 +19,7 @@ export async function api(method, path, body) {
 
 /** @returns {Promise<boolean>} False only when the Worker says so, not when it can't be reached. */
 export const signedIn = () =>
-  api("GET", "/session").then(
+  api("GET", "/session", undefined, AbortSignal.timeout(10_000)).then(
     () => true,
     (err) => err.status !== 401,
   );

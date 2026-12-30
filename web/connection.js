@@ -12,6 +12,8 @@ export class Connection {
   socket = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   timer;
+  /** @type {ReturnType<typeof setInterval> | undefined} */
+  pings;
 
   /**
    * @param {string} callId
@@ -35,13 +37,14 @@ export class Connection {
     const socket = new WebSocket(socketUrl(`/app/calls/${this.callId}/events?after=${this.call.lastSeq}`));
     this.socket = socket;
     this.waitForReply();
+    // Even when messages keep coming: the Worker drops a page that stops pinging.
+    this.pings = setInterval(() => this.ping(), PING_MS);
     socket.onmessage = (m) => {
       if (this.socket !== socket) return;
       this.attempts = 0;
       this.state = "open";
       this.call.apply(JSON.parse(m.data));
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.ping(), PING_MS);
       this.handlers.onChange();
     };
     socket.onclose = (e) => {
@@ -69,6 +72,7 @@ export class Connection {
   async closed(code) {
     this.socket = null;
     clearTimeout(this.timer);
+    clearInterval(this.pings);
     this.state = code === CLOSED.done || code === CLOSED.signedOut || code === CLOSED.unknown ? "closed" : "retrying";
     if (code === CLOSED.signedOut) return this.handlers.onSignedOut();
     if (code === CLOSED.unknown) return this.handlers.onUnknown();

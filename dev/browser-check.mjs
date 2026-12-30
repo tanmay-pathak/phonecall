@@ -60,6 +60,22 @@ try {
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length + document.cookie.length), 0);
   step("the link alone shows nothing, and signing in opens the call");
 
+  // Its own browser context, because the fake clock covers a whole one.
+  const list = await (await browser.newContext({ storageState: await context.storageState() })).newPage();
+  await list.clock.install();
+  await list.goto(w.url);
+  await list.getByText("Dialing").waitFor();
+  // One refresh that finds nothing new comes first.
+  const refreshed = list.waitForResponse((r) => r.url().endsWith("/app/calls"));
+  await list.clock.runFor(15_000);
+  await refreshed;
+  await c.twilio("ringing");
+  await until("the list to refresh again", async () => {
+    await list.clock.runFor(15_000);
+    return list.getByText("Ringing").isVisible();
+  });
+  step("the list keeps itself up to date");
+
   await converse(c);
   await page.getByText("Sam pressed 1").waitFor();
   await page.getByText("Sam is staying quiet").waitFor();
@@ -135,6 +151,8 @@ try {
   await page.getByRole("link", { name: "All calls" }).tap();
   await page.getByRole("button", { name: "Sign out", exact: true }).tap();
   await page.getByLabel("Token").waitFor();
+  await list.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await list.getByLabel("Token").waitFor();
   const host = new URL(w.url).host;
   assert.deepEqual(requests.filter((r) => new URL(r).host !== host || r.includes(TOKEN)), []);
   assert.deepEqual(problems, []);

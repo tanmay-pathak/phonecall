@@ -22,6 +22,9 @@ export class Registry extends DurableObject<Env> {
       id TEXT PRIMARY KEY, "to" TEXT, status TEXT, created_at INTEGER, attached INTEGER DEFAULT 0, brief TEXT)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, expires_at INTEGER)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sign_in_failures (source TEXT, at INTEGER)`);
+    // A flood of attempts must not slow down calls, which use this object too.
+    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS failures_by_source ON sign_in_failures (source, at)`);
+    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS failures_by_time ON sign_in_failures (at)`);
   }
 
   add(id: string, to: string, brief: string) {

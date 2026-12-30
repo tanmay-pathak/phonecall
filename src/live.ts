@@ -114,7 +114,12 @@ export class Live {
   }
 
   private async checkSession(v: Viewer) {
-    const expiresAt = await this.call.sessionExpiry(v.session).catch(() => null);
+    let expiresAt: number | null;
+    try {
+      expiresAt = await this.call.sessionExpiry(v.session);
+    } catch {
+      return this.drop(v, 1011, "try again");
+    }
     if (!this.viewers.has(v)) return;
     if (!expiresAt) this.drop(v, CLOSE.signedOut, "signed out");
     else v.expiry = setTimeout(() => this.drop(v, CLOSE.signedOut, "signed out"), Math.max(expiresAt - Date.now(), 0));

@@ -74,10 +74,11 @@ async function callsPage() {
     try {
       const calls = /** @type {import("./api.js").CallRow[]} */ (await api("GET", "/calls"));
       setText(state, calls.length ? "" : "No calls yet. Start one from your agent or the phonecall CLI.");
-      // Keeps keyboard focus in place.
-      if (JSON.stringify(calls) === shown) return;
-      shown = JSON.stringify(calls);
-      list.replaceChildren(...calls.map(callRow));
+      // Keeps keyboard focus in place when nothing changed.
+      if (JSON.stringify(calls) !== shown) {
+        shown = JSON.stringify(calls);
+        list.replaceChildren(...calls.map(callRow));
+      }
     } catch (err) {
       if (/** @type {any} */ (err).status === 401) return signInPage("You were signed out.");
       setText(state, "Couldn't load your calls. Trying again.");
@@ -144,6 +145,11 @@ function watchCall(id) {
     },
   });
 }
+
+// The Back button can bring back a page from before a sign-out, with everything still on it.
+addEventListener("pageshow", (e) => {
+  if (e.persisted) location.reload();
+});
 
 if (!(await signedIn())) signInPage();
 else if (callId) watchCall(callId);

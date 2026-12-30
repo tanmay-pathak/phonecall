@@ -1,5 +1,8 @@
 import { CLOSED, retryDelay, socketUrl } from "./api.js";
 
+// Twilio sends audio all the time, even when nobody speaks.
+const NO_AUDIO_MS = 10_000;
+
 /** @typedef {"idle" | "connecting" | "playing" | "muted" | "failed"} PlayerState */
 
 // Plays a call's live audio. It only receives: it never asks for a microphone and never sends audio.
@@ -21,6 +24,8 @@ export class Player {
   attempts = 0;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   retry;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  dead;
 
   /** @param {string} callId */
   constructor(callId) {
@@ -77,8 +82,20 @@ export class Player {
     const socket = new WebSocket(socketUrl(`/app/calls/${this.callId}/audio`));
     this.socket = socket;
     socket.binaryType = "arraybuffer";
+    // A phone that changed networks can hold a dead socket without noticing.
+    const waitForMore = () => {
+      clearTimeout(this.dead);
+      this.dead = setTimeout(() => {
+        this.reconnect();
+        socket.close();
+      }, NO_AUDIO_MS);
+    };
+    waitForMore();
     socket.onmessage = (m) => {
-      if (typeof m.data === "string") return;
+      if (this.socket !== socket) return;
+      // The first message says how the audio is doing. Audio itself may be a while.
+      if (typeof m.data === "string") return clearTimeout(this.dead);
+      waitForMore();
       socket.send("ack");
       this.attempts = 0;
       this.node?.port.postMessage(m.data, [m.data]);
@@ -87,9 +104,15 @@ export class Player {
     socket.onclose = (e) => {
       if (this.socket !== socket) return;
       if (e.code === CLOSED.done || e.code === CLOSED.signedOut) return this.stop();
-      this.set("connecting");
-      this.retry = setTimeout(() => this.connect(), retryDelay(this.attempts++));
+      this.reconnect();
     };
+  }
+
+  reconnect() {
+    clearTimeout(this.dead);
+    this.socket = null;
+    this.set("connecting");
+    this.retry = setTimeout(() => this.connect(), retryDelay(this.attempts++));
   }
 
   /** @param {boolean} muted */
@@ -102,6 +125,7 @@ export class Player {
   stop() {
     const { context, socket } = this;
     clearTimeout(this.retry);
+    clearTimeout(this.dead);
     this.context = this.socket = this.node = this.volume = null;
     this.levels = [0, 0];
     socket?.close();
