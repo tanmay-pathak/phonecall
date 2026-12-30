@@ -899,6 +899,35 @@ test("someone gets time to react to a last answer before the agent is asked for 
   await until("the voice hangup", () => c.xaiHangups, 800);
 });
 
+test("a last answer that nobody responds to is followed by one prompt to wrap up, and the call ends", async () => {
+  const c = await waitingCall();
+  await answerQ1(c);
+  await until("the prompt with the answer", () => c.prompts() === 2);
+  speak(c, "Yeah, eight works.");
+  await pause(150);
+  assert.equal(c.prompts(), 2);
+  await until("the prompt to wrap up", () => c.prompts() === 3, 300);
+  assert.match(c.outputs().at(-1).note, /haven't replied to what you just told them/);
+  speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+  await until("the voice hangup", () => c.xaiHangups, 800);
+  assert.equal(c.prompts(), 3);
+});
+
+for (const [name, respond] of [
+  ["they respond", (c) => (talks(c, true), talks(c, false))],
+  ["the agent chose to wait", (c) => c.tool("stay_quiet", JSON.stringify({ waiting_for: "a_person" }))],
+]) {
+  test(`there is no prompt to wrap up after an answer once ${name}`, async () => {
+    const c = await waitingCall();
+    await answerQ1(c);
+    await until("the prompt with the answer", () => c.prompts() === 2);
+    speak(c, "Yeah, eight works.");
+    respond(c);
+    await pause(600);
+    assert.equal(c.prompts(), 2);
+  });
+}
+
 test("a question after the goodbye is answered before the call ends", async () => {
   const c = await openedCall();
   speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
@@ -1202,7 +1231,8 @@ test("an answer that arrives while they talk is there before the agent's next tu
   c.voice({ type: "response.created" });
   c.voice({ type: "response.output_audio_transcript.done", transcript: "Okay, eight works." });
   c.voice({ type: "response.done" });
-  await pause();
+  // Less than the wait for their response to it.
+  await pause(150);
   assert.deepEqual([c.prompts(), cancels(c), c.answersGiven().length], [1, 0, 1]);
 });
 
