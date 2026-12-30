@@ -1,0 +1,85 @@
+// What the Worker and the pages in web/ say to each other. Types only, and no Worker imports, so web/ can use them from JSDoc.
+//
+// Every /app request needs the session cookie, except POST /app/session. A bearer token doesn't work here, and the cookie
+// doesn't work on /jobs or /mcp. POST, DELETE and WebSocket requests also need an Origin header that matches the Worker's.
+// Errors are { error: string } with 400, 401 (not signed in), 403 (wrong origin), 404, 409 or 429.
+//
+//   POST   /app/session            { token } -> 204 and a cookie, 401 for a wrong token, 429 with Retry-After
+//   GET    /app/session            204 if signed in, otherwise 401
+//   DELETE /app/session            signs this browser out -> 204
+//   DELETE /app/sessions           signs every browser out -> 204
+//   GET    /app/calls              CallRow[], newest first
+//   POST   /app/calls/:id/reply    { question_id, answer } -> { delivered: boolean }, 409 if it is already answered
+//   POST   /app/calls/:id/hangup   -> 204
+//   GET    /app/calls/:id/events?after=<seq>   WebSocket, EventsMessage
+//   GET    /app/calls/:id/audio                WebSocket, AudioMessage and audio packets
+
+export type JobStatus = "dialing" | "ringing" | "connected" | "ended" | "done";
+
+export interface Report {
+  outcome: string;
+  summary: string;
+  details: Record<string, string>;
+  commitments: string[];
+  follow_ups: string[];
+  // Only for the "voicemail" outcome. True means the message was spoken, not that it was recorded.
+  message_left?: boolean;
+}
+
+export interface JobEvent {
+  seq: number;
+  at: number;
+  type: string;
+  // `any` rather than `unknown`: Durable Object RPC types collapse `unknown` to `never`.
+  data: Record<string, any>;
+}
+
+export interface CallRow {
+  id: string;
+  to: string;
+  brief: string;
+  status: JobStatus;
+  created_at: number;
+}
+
+export interface CallView {
+  id: string;
+  to: string;
+  brief: string;
+  agentName: string;
+  principal: string;
+  simulated: boolean;
+  status: JobStatus;
+  createdAt: number;
+  answeredAt: number | null;
+  endedAt: number | null;
+  // How long the caller waits for an answer to a question.
+  answerTimeoutSec: number;
+  report: Report | null;
+}
+
+// off: this call's audio isn't copied. waiting: no audio yet. live: audio is arriving.
+// lost: the audio stopped or never came, while the call goes on. ended: the call is over.
+export type AudioState = "off" | "waiting" | "live" | "lost" | "ended";
+
+// `hello` comes first, then every saved event after `after`, then new ones as they happen. `seq` only goes up, but can skip.
+// The Worker closes the socket with 4000 once the call is done and everything was sent.
+export type EventsMessage =
+  | { type: "hello"; now: number; call: CallView; audio: AudioState; partial: string; speaking: boolean }
+  | { type: "event"; event: JobEvent }
+  // The agent's words so far in the turn it is speaking. Never saved. Empty when the turn ends.
+  | { type: "partial"; text: string }
+  // Whether the other side is speaking right now.
+  | { type: "speaking"; active: boolean }
+  | { type: "audio"; state: AudioState }
+  | { type: "pong" };
+// The page may send only the text "ping".
+
+// Sent first, and again on every change.
+export type AudioMessage = { type: "audio"; state: AudioState };
+// A binary message is an audio packet: one or more chunks back to back, little-endian.
+//   u8 track (0 = them, 1 = agent), u8 zero, u16 payload length, u32 timestamp in ms, then the payload: mu-law, 8 kHz, mono.
+// Both tracks share one clock. The page answers every packet with the text "ack" and sends nothing else.
+// A page that falls behind loses audio, and then the connection.
+
+// Close codes: 4000 the call is done, 4001 signed out, 4002 too slow, 4003 too many viewers, 4004 there is no such call.

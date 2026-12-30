@@ -1,9 +1,14 @@
 import type { CallJob } from "./call-job";
+import type { JobStatus, Report } from "./protocol";
 import type { Registry } from "./registry";
+
+export type { JobEvent, JobStatus, Report } from "./protocol";
 
 export interface Env {
   CALL_JOB: DurableObjectNamespace<CallJob>;
   REGISTRY: DurableObjectNamespace<Registry>;
+  // The files in web/.
+  ASSETS: Fetcher;
   PHONECALL_TOKEN: string;
   XAI_API_KEY: string;
   XAI_WEBHOOK_SECRET: string;
@@ -19,9 +24,9 @@ export interface Env {
   AGENT_NAME?: string;
   VOICE?: string;
   SUMMARY_MODEL?: string;
+  // "off" means a call can't be listened to live unless it asks to be.
+  LISTEN?: string;
 }
-
-export type JobStatus = "dialing" | "ringing" | "connected" | "ended" | "done";
 
 // What to do on reaching voicemail. Without text, the caller words the message from the brief.
 export type Voicemail = { action: "hangup" } | { action: "message"; text?: string };
@@ -39,6 +44,8 @@ export interface Job {
   simulate?: string;
   // Unset means hang up, unless the brief asks for a message.
   voicemail?: Voicemail;
+  // Whether Twilio copies the audio to the Worker, so the owner can listen live.
+  listen?: boolean;
   origin: string;
   status: JobStatus;
   createdAt: number;
@@ -56,16 +63,6 @@ export interface Job {
   report?: Report;
 }
 
-export interface Report {
-  outcome: string;
-  summary: string;
-  details: Record<string, string>;
-  commitments: string[];
-  follow_ups: string[];
-  // Only for the "voicemail" outcome. True means the message was spoken, not that it was recorded.
-  message_left?: boolean;
-}
-
 export interface Question {
   id: string;
   question: string;
@@ -73,12 +70,4 @@ export interface Question {
   answer: string | null;
   askedAt: number;
   answeredAt: number | null;
-}
-
-export interface JobEvent {
-  seq: number;
-  at: number;
-  type: string;
-  // `any` rather than `unknown`: Durable Object RPC types collapse `unknown` to `never`.
-  data: Record<string, any>;
 }
