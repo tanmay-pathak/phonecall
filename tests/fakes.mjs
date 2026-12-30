@@ -2,6 +2,7 @@
 // Worker's fetches leave the runtime, so nothing here can reach the network or place a call.
 import { spawnSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare, Response, WebSocketPair } from "miniflare";
@@ -41,7 +42,8 @@ export async function until(what, check, ms = 5000) {
 
 // `assets` is the folder of pages to serve, `port` is where a browser can reach the Worker, and `speed` is how much faster its timers run.
 export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20 } = {}) {
-  const outdir = `${ROOT}.wrangler/test`;
+  // Test files run at the same time, so each builds into its own folder.
+  const outdir = `${ROOT}.wrangler/test-${process.pid}`;
   const build = spawnSync("npx", ["wrangler", "deploy", "tests/worker.ts", "--dry-run", "--outdir", outdir], {
     cwd: ROOT,
     encoding: "utf8",
@@ -68,6 +70,7 @@ export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20 
     }),
   );
   const url = (await mf.ready).toString();
+  rmSync(outdir, { recursive: true });
   const jobs = await mf.getDurableObjectNamespace("CALL_JOB");
   const registries = await mf.getDurableObjectNamespace("REGISTRY");
 
@@ -114,6 +117,7 @@ export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20 
   // Starts a call. `fakes` replaces the default Twilio or xAI answers for this call only.
   async function call(fakes = {}, options = {}) {
     const c = expectCall(fakes);
+    if (options.brief) c.brief = options.brief;
     c.started = await api("POST", "/jobs", { to: "+14155550123", brief: c.brief, ...options });
     return c;
   }

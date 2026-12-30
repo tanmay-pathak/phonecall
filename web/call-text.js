@@ -69,7 +69,7 @@ export function listening(audio, player) {
   if (audio === "off") return { state: "unavailable", title: "No live audio", detail: "Listening was turned off for this call." };
   if (audio === "lost") return { state: "unavailable", title: "Audio unavailable", detail: "The live audio stopped. The call is still going." };
   if (player === "failed") return { state: "unavailable", title: "Audio unavailable", detail: "This browser couldn't start the audio." };
-  if (player === "idle") return { state: "ready", title: "Listen", detail: audio === "waiting" ? "Audio starts when they pick up." : "Hear both sides. They can't hear you." };
+  if (player === "idle") return { state: "ready", title: "Live audio", detail: audio === "waiting" ? "Audio starts when they pick up." : "Hear both sides. They can't hear you." };
   if (player === "connecting" || audio === "waiting") return { state: "connecting", title: "Connecting", detail: audio === "waiting" ? "Audio starts when they pick up." : "Waiting for the audio." };
   if (player === "muted") return { state: "muted", title: "Muted", detail: "The call goes on. They can't hear you." };
   return { state: "live", title: "Listening live", detail: "They can't hear you." };

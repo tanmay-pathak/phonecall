@@ -50,6 +50,14 @@ export class CallJob extends RealCallJob {
 }
 
 export class Registry extends RealRegistry {
+  age(id: string, ms: number) {
+    this.ctx.storage.sql.exec(`UPDATE jobs SET created_at = created_at - ? WHERE id = ?`, ms, id);
+  }
+
+  expireSessions() {
+    this.ctx.storage.sql.exec(`UPDATE sessions SET expires_at = ?`, Date.now());
+  }
+
   storeStatus(id: string, status: JobStatus) {
     this.ctx.storage.sql.exec(`UPDATE jobs SET status = ? WHERE id = ?`, status, id);
   }

@@ -60,8 +60,7 @@ export class CallState {
     this.events.push(e);
     const { data } = e;
     const question = this.questions.get(data.id);
-    if (e.type === "said" && data.who === "agent") this.partial = "";
-    else if (e.type === "input_request") this.questions.set(data.id, { id: data.id, text: data.question ?? "", askedAt: e.at, status: "pending", answer: null });
+    if (e.type === "input_request") this.questions.set(data.id, { id: data.id, text: data.question ?? "", askedAt: e.at, status: "pending", answer: null });
     else if (e.type === "answer" && question) Object.assign(question, { status: "answered", answer: data.answer });
     else if (e.type === "input_timeout" && question) question.status = "timed_out";
     else if (e.type === "done" && this.call) this.call.report = data.report;

@@ -209,14 +209,21 @@ export function transcript({ state }, row) {
     jump.hidden = true;
     page().scrollTop = page().scrollHeight;
   }
+  // Only scrolling up stops the page from following. Growing content also fires this event, without moving the page up.
+  let top = 0;
   addEventListener(
     "scroll",
     () => {
-      following = atEnd();
+      following = atEnd() || (following && page().scrollTop >= top);
+      top = page().scrollTop;
       if (following) jump.hidden = true;
     },
     { passive: true },
   );
+  // A question or a phone keyboard takes room from the transcript, so the newest line has to move up.
+  new ResizeObserver(() => {
+    if (following && state.call && !state.over) toEnd();
+  }).observe(document.body);
 
   function update() {
     const { call, events } = state;
@@ -234,9 +241,8 @@ export function transcript({ state }, row) {
     empty.hidden = log.childElementCount > 0;
     setText(empty, state.over ? "Nothing was said on this call." : "The conversation shows up here.");
     // A finished call is read from the top, where the report is.
-    if (state.over || (!added && now.hidden)) return;
-    if (following) toEnd();
-    else if (added) jump.hidden = false;
+    if (state.over) jump.hidden = true;
+    else if (added && !following) jump.hidden = false;
   }
   return { el, update };
 }

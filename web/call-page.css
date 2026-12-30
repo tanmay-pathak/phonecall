@@ -4,9 +4,23 @@
   min-height: 100dvh;
 }
 
+/* Stays in view during a call, so the status and the time are always there. */
 .call-head {
-  padding: max(1rem, env(safe-area-inset-top)) 1.25rem 1rem;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  column-gap: 1rem;
+  padding: max(0.4rem, env(safe-area-inset-top)) 1.25rem 0.5rem;
   border-bottom: 2px solid var(--ink);
+  background: var(--paper);
+}
+
+.call-head h1 {
+  font-size: 2rem;
+  white-space: nowrap;
 }
 
 .back {
@@ -15,8 +29,7 @@
 }
 
 .call-status {
-  margin-top: 0.5rem;
-  font-size: 1.1875rem;
+  grid-area: 1 / 2;
   font-weight: 600;
 }
 
@@ -26,13 +39,19 @@
 }
 
 .offline {
-  margin-top: 0.5rem;
+  grid-column: 1 / -1;
+  grid-row: 3;
   color: var(--red);
   font-weight: 600;
 }
 
 .brief {
-  margin-top: 0.5rem;
+  justify-self: end;
+}
+
+.brief[open] {
+  grid-column: 1 / -1;
+  justify-self: stretch;
 }
 
 .brief summary {
@@ -41,6 +60,8 @@
 }
 
 .brief-text {
+  max-height: 40dvh;
+  overflow: auto;
   color: var(--soft);
   white-space: pre-line;
 }
@@ -251,14 +272,16 @@
 
 .hangup-control {
   grid-column: 2;
+  justify-self: end;
 }
 
 .levels {
   grid-row: 1;
   grid-column: 2;
+  justify-self: end;
   display: grid;
   gap: 0.2rem;
-  width: 7.5rem;
+  width: 7rem;
   font-size: 0.8125rem;
 }
 
@@ -290,8 +313,8 @@
   transform-origin: left;
 }
 
-[data-status="done"] .dock,
-[data-status="ended"] .dock {
+[data-status="done"] :is(.dock, .call-head),
+[data-status="ended"] :is(.dock, .call-head) {
   position: static;
 }
 
@@ -354,7 +377,7 @@
 @media (min-width: 900px) {
   .call {
     display: grid;
-    grid-template: "head body" 1fr "dock body" auto / minmax(20rem, 26rem) minmax(0, 1fr);
+    grid-template: "head body" 1fr "dock body" auto / 24rem minmax(0, 1fr);
     max-width: 82rem;
     margin: 0 auto;
   }
@@ -364,8 +387,18 @@
     position: sticky;
     top: 0;
     align-self: start;
+    display: block;
     padding: 2rem;
     border: 0;
+  }
+
+  .call-head h1 {
+    font-size: 3rem;
+  }
+
+  .call-status {
+    margin: 0.5rem 0;
+    font-size: 1.1875rem;
   }
 
   .call-body {
