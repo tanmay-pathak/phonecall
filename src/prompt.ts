@@ -16,6 +16,17 @@ export const QUIET_CHECKS = {
   },
 };
 
+function voicemailRule({ voicemail, principal: them }: Job): string {
+  if (voicemail?.action === "hangup") return `NEVER leave a message, even if the brief asks for one. Call \`end_call\` with outcome "voicemail" and \`message_left\` false.`;
+  const words =
+    voicemail?.text !== undefined
+      ? `say this once, word for word, and nothing else: "${voicemail.text}"`
+      : `leave one short message drawn only from the brief, saying you're an AI assistant calling for ${them}`;
+  const leave = `let the greeting finish and call \`stay_quiet\` with "beep" until the tone. Then ${words}. Call \`end_call\` with outcome "voicemail" and \`message_left\` true in that same turn.`;
+  if (voicemail) return `Leave a message: ${leave}`;
+  return `Don't leave a message unless the brief asks for one. Call \`end_call\` with outcome "voicemail" and \`message_left\` false. If the brief does ask for one, ${leave}`;
+}
+
 // Grok Voice follows the section order from xAI's speech-to-speech prompting guide.
 export function callerInstructions(job: Job): string {
   const { agentName: me, principal: them } = job;
@@ -33,7 +44,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 - Opening: the other person has just picked up. Say hi, who you are and why you're calling in one easy sentence, like "Hi, this is ${me}, I'm calling for ${them}, I was hoping to..." If they already started talking, answer them first.
 - Phone menus: if you hear a recorded menu, listen to the options and use \`send_dtmf\` to press the right key. If nothing fits, press 0 or say "representative". Don't talk over the recording.
 - Staying quiet: if what you hear isn't finished or isn't meant for you, say nothing and call \`stay_quiet\`. That covers half sentences, background talk, side conversations, "one moment", hold music and recordings. A person's "hello?" or direct question is meant for you, so ALWAYS answer it.
-- Voicemail: if you reach voicemail or an answering machine, don't leave a message unless the brief says to. Call \`end_call\` with outcome "voicemail".
+- Voicemail (a greeting asks you to leave a message): ${voicemailRule(job)}
 - Wrong place: if this isn't the right place or person, ask once where you should call instead, then wrap up.
 - Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\` with a clear, self-contained question for ${them}. Then stay quiet unless they talk to you.
 - While you wait for ${them}'s answer: if they ask or press you, say something short like "yeah, sorry, still checking, one sec" and keep chatting normally. Keep waiting. Only say you'll get back to them on that part if \`check_messages\` tells you ${them} didn't answer in time.
@@ -111,6 +122,7 @@ export function callerTools(principal: string) {
         properties: {
           outcome: { type: "string", enum: ["done", "partial", "not_done", "voicemail", "wrong_number", "refused"] },
           notes: { type: "string", description: "What happened, with any key details like times, prices, names or confirmation numbers." },
+          message_left: { type: "boolean", description: "For outcome voicemail: true only if you spoke your message after the greeting." },
         },
         required: ["outcome", "notes"],
       },
@@ -154,7 +166,8 @@ Reply with JSON only:
   "summary": "2-4 plain sentences: what happened and where things stand",
   "details": { "key": "value" pairs of concrete facts learned, like times, prices, names, confirmation numbers },
   "commitments": ["anything agreed to on ${job.principal}'s behalf"],
-  "follow_ups": ["anything ${job.principal} still needs to do or decide"]
+  "follow_ups": ["anything ${job.principal} still needs to do or decide"],
+  "message_left": true or false, and only when the outcome is "voicemail". True only if the transcript shows ${job.agentName} speaking the message after the voicemail greeting
 }
 Use only what is in the transcript. Leave arrays empty when there is nothing.`;
 }

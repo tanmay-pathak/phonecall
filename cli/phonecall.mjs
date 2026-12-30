@@ -22,6 +22,8 @@ call options
   --voice <id>             eve, ara, rex, sal or leo (default: eve)
   --max-minutes <n>        hard limit on call length (default 10)
   --answer-timeout <sec>   how long the caller waits for a reply to a question (default 60)
+  --voicemail <action>     hangup, or message to leave one (default: hangup, unless the brief asks for a message)
+  --voicemail-message <text>  leave exactly this message on voicemail
   --simulate <persona>     test call: a second AI plays the person you're calling; nobody is dialed
   --watch                  start watching right away
 
@@ -80,7 +82,7 @@ function describe(e) {
     case "quiet":
       return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
-      return `· agent hung up: ${d.outcome}${d.notes ? ` (${d.notes})` : ""}`;
+      return `· agent hung up: ${d.outcome}${d.message_left === undefined ? "" : d.message_left ? ", left a message" : ", no message left"}${d.notes ? ` (${d.notes})` : ""}`;
     case "error":
       return `! ${d.message}`;
     default:
@@ -118,6 +120,8 @@ const { values: opt, positionals: pos } = parseArgs({
     "max-minutes": { type: "string" },
     "answer-timeout": { type: "string" },
     simulate: { type: "string" },
+    voicemail: { type: "string" },
+    "voicemail-message": { type: "string" },
     watch: { type: "boolean" },
     verbose: { type: "boolean", short: "v" },
     limit: { type: "string" },
@@ -138,6 +142,8 @@ switch (cmd) {
       max_minutes: opt["max-minutes"] ? Number(opt["max-minutes"]) : undefined,
       answer_timeout: opt["answer-timeout"] ? Number(opt["answer-timeout"]) : undefined,
       simulate: opt.simulate,
+      voicemail: opt.voicemail,
+      voicemail_message: opt["voicemail-message"],
     });
     if (opt.watch) {
       console.error(`job ${r.job_id}`);

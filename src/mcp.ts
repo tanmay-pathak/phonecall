@@ -22,6 +22,12 @@ const TOOLS = [
         voice: { type: "string", enum: ["eve", "ara", "rex", "sal", "leo"] },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
+        voicemail: {
+          type: "string",
+          enum: ["hangup", "message"],
+          description: "On voicemail, hang up or leave a message worded from the brief. By default the caller hangs up unless the brief asks for a message.",
+        },
+        voicemail_message: { type: "string", description: "Leave exactly this message on voicemail, up to 1000 characters. Implies voicemail: message." },
         simulate: { type: "string", description: "Test only: persona for a second AI that plays the person being called. Nobody is dialed." },
       },
       required: ["brief"],

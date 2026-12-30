@@ -553,6 +553,85 @@ test("an answer that arrives while the agent is choosing to stay quiet is delive
   assert.equal(c.prompts(), 2);
 });
 
+// ---- Voicemail ----
+
+const GREETING = "Hi, you've reached Bright Smile. Please leave a message after the beep.";
+
+for (const [name, fields, error] of [
+  ["an unknown action", { voicemail: "text" }, /hangup or message/],
+  ["an action that isn't text", { voicemail: true }, /hangup or message/],
+  ["a blank message", { voicemail_message: "  " }, /must be text/],
+  ["a message that isn't text", { voicemail_message: 5 }, /must be text/],
+  ["a message that is too long", { voicemail_message: "x".repeat(1001) }, /too long/],
+  ["a message together with hangup", { voicemail: "hangup", voicemail_message: "Hi." }, /can't be used/],
+]) {
+  test(`${name} for voicemail is rejected before dialing`, async () => {
+    const { dials } = w;
+    const input = { to: "+14155550123", brief: "Say hi.", ...fields };
+    const http = await w.api("POST", "/jobs", input);
+    assert.equal(http.status, 400);
+    assert.match(http.body.error, error);
+    assert.match((await w.mcp("phonecall_start", input)).error, error);
+    assert.equal(w.dials, dials);
+  });
+}
+
+test("the CLI passes the voicemail options on", async () => {
+  const { dials } = w;
+  const bad = await cli("call", "+14155550123", "--brief", "Say hi.", "--voicemail", "hangup", "--voicemail-message", "Hi.");
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /can't be used/);
+  assert.equal(w.dials, dials);
+
+  const c = w.expectCall();
+  const good = await cli("call", "+14155550123", "--brief", c.brief, "--voicemail-message", "Please call Robin back.");
+  assert.equal(JSON.parse(good.stdout).job_id, c.id);
+  await c.connect();
+  assert.match(c.instructions(), /word for word.*"Please call Robin back\."/);
+});
+
+test("the voicemail choice reaches the voice agent", async () => {
+  const instructions = async (options) => {
+    const c = await w.call({}, options);
+    await c.connect();
+    return c.instructions();
+  };
+  const unset = await instructions();
+  assert.match(unset, /Don't leave a message unless the brief asks for one/);
+  assert.match(await instructions({ voicemail: "hangup" }), /NEVER leave a message/);
+  const fromBrief = await instructions({ voicemail: "message" });
+  assert.match(fromBrief, /Leave a message.*drawn only from the brief/);
+  assert.doesNotMatch(fromBrief, /unless the brief asks/);
+  assert.match(await instructions({ voicemail: "message", voicemail_message: "Hi, Robin called." }), /word for word.*"Hi, Robin called\."/);
+});
+
+const voicemailSummary = (fields) => () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "voicemail", summary: "Voicemail.", ...fields }) } }] });
+
+for (const [name, { reply, spoke = true, claimed = true }, expected] of [
+  ["comes from the summary", { reply: voicemailSummary({ message_left: true }), claimed: false }, true],
+  ["comes from the summary when the agent claims otherwise", { reply: voicemailSummary({ message_left: false }) }, false],
+  ["comes from the agent when the summary fails", { reply: status(500) }, true],
+  ["is false when the agent never spoke", { reply: voicemailSummary({ message_left: true }), spoke: false }, false],
+  ["is false when the agent never spoke and the summary fails", { reply: status(500), spoke: false }, false],
+  ["is left out when nobody knows", { reply: status(500), claimed: null }, undefined],
+  ["is left out for other outcomes", { reply: voicemailSummary({ outcome: "done", message_left: true }) }, undefined],
+]) {
+  test(`whether a voicemail message was left ${name}`, async () => {
+    const c = await w.call({ summary: reply });
+    await c.connect();
+    await c.say(GREETING);
+    if (spoke) c.voice({ type: "response.output_audio_transcript.done", transcript: "Please call Robin back." });
+    c.tool("end_call", JSON.stringify({ outcome: "voicemail", notes: "Voicemail.", message_left: claimed }));
+    await until("the end of the call", async () => (await c.events()).some((e) => e.type === "end_call"));
+    await c.twilio("completed");
+    assert.equal((await c.done()).report.message_left, expected);
+    const line = `agent hung up: voicemail${{ true: ", left a message", false: ", no message left" }[claimed] ?? ""}`;
+    const { progress } = await w.mcp("phonecall_watch", { job_id: c.id });
+    assert.equal(progress.find((l) => l.includes("hung up")), `· ${line}`);
+    assert.ok((await cli("watch", c.id)).stderr.includes(`${line} (Voicemail.)`));
+  });
+}
+
 // ---- Keypad ----
 
 test("keypad presses are readable in the MCP log and the CLI, whatever shape xAI sends", async () => {

@@ -77,11 +77,16 @@ export async function startWorker() {
     return { status: res.status, body: await res.json() };
   }
 
+  // Prepares the fakes for the next call that something other than `call()` starts.
+  function expectCall(fakes = {}) {
+    const c = new FakeCall({ mf, api, jobs, n: calls.length + 1, fakes });
+    calls.push(c);
+    return c;
+  }
+
   // Starts a call. `fakes` replaces the default Twilio or xAI answers for this call only.
   async function call(fakes = {}, options = {}) {
-    const n = calls.length + 1;
-    const c = new FakeCall({ mf, api, jobs, n, fakes });
-    calls.push(c);
+    const c = expectCall(fakes);
     c.started = await api("POST", "/jobs", { to: "+14155550123", brief: c.brief, ...options });
     return c;
   }
@@ -91,6 +96,10 @@ export async function startWorker() {
     unexpected,
     api,
     call,
+    expectCall,
+    get dials() {
+      return calls.reduce((n, c) => n + c.dials, 0);
+    },
     mcp: async (name, args) => {
       const { body } = await api("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
       return JSON.parse(body.result.content[0].text);
@@ -107,6 +116,7 @@ class FakeCall {
     this.brief = `Order a large pepperoni pizza (test order ${n}).`;
     this.sid = `CA-test-${n}`;
     this.xaiCallId = `xai-test-${n}`;
+    this.dials = 0;
     this.phoneHangups = [];
     this.xaiHangups = 0;
     this.summaries = 0;
@@ -142,6 +152,10 @@ class FakeCall {
   async connect() {
     await this.answer();
     await until("the voice session to be set up", () => this.sent.some((m) => m.type === "session.update"));
+  }
+
+  instructions() {
+    return this.sent.find((m) => m.type === "session.update").session.instructions;
   }
 
   voice(event) {
@@ -205,6 +219,7 @@ async function network(req, calls, unexpected) {
   if (url.hostname === "api.twilio.com" && path.endsWith("/Calls.json")) {
     const c = calls.at(-1);
     const params = new URLSearchParams(await req.text());
+    c.dials++;
     c.id = params.get("StatusCallback").split("/").pop();
     return answer(c, "dial", status(201, { sid: c.sid }));
   }

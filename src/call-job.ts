@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { callerInstructions, callerTools, QUIET_CHECKS, simulatedCalleeInstructions, summaryPrompt } from "./prompt";
-import type { Env, Job, JobEvent, JobStatus, Question, Report } from "./types";
+import type { Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
 // Rough speaking rate, used to wait for the goodbye to finish playing before hanging up.
@@ -26,6 +26,7 @@ export interface StartInput {
   maxMinutes?: number;
   answerTimeoutSec?: number;
   simulate?: string;
+  voicemail?: Voicemail;
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
@@ -145,6 +146,7 @@ export class CallJob extends DurableObject<Env> {
       maxMinutes: clamp(input.maxMinutes ?? 10, 1, 30),
       answerTimeoutSec: clamp(input.answerTimeoutSec ?? 60, 10, 300),
       simulate: input.simulate,
+      voicemail: input.voicemail,
       origin: input.origin,
       status: "dialing",
       createdAt: Date.now(),
@@ -488,7 +490,11 @@ export class CallJob extends DurableObject<Env> {
       }
       case "end_call":
         this.output(callId, { ok: true }, false);
-        this.finish({ outcome: args.outcome ?? "done", notes: args.notes });
+        this.finish({
+          outcome: args.outcome ?? "done",
+          notes: args.notes,
+          ...(args.outcome === "voicemail" && typeof args.message_left === "boolean" ? { message_left: args.message_left } : {}),
+        });
         return;
       default:
         this.output(callId, { error: `unknown tool ${name}` }, true);
@@ -668,9 +674,14 @@ export class CallJob extends DurableObject<Env> {
 
   private async summarize(reason: string): Promise<Report> {
     const job = this.job!;
-    const lines = this.events(0)
-      .filter((e) => e.type === "said")
-      .map((e) => `${e.data.who === "agent" ? job.agentName : "Them"}: ${e.data.text}`);
+    const said = this.events(0).filter((e) => e.type === "said");
+    const lines = said.map((e) => `${e.data.who === "agent" ? job.agentName : "Them"}: ${e.data.text}`);
+    // Left out when neither the summary nor the agent says.
+    const messageLeft = (outcome: string, left: unknown = job.endCall?.message_left) => {
+      if (outcome !== "voicemail") return {};
+      if (!said.some((e) => e.data.who === "agent")) return { message_left: false };
+      return typeof left === "boolean" ? { message_left: left } : {};
+    };
     const empty = (outcome: string, summary: string): Report => ({ outcome, summary, details: {}, commitments: [], follow_ups: [] });
     if (!lines.length) {
       if (reason === "busy") return empty("no_answer", "The line was busy.");
@@ -695,15 +706,18 @@ export class CallJob extends DurableObject<Env> {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json<any>();
       const parsed = JSON.parse(body.choices[0].message.content);
+      const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
       return {
-        outcome: parsed.outcome ?? job.endCall?.outcome ?? "partial",
+        outcome,
         summary: parsed.summary ?? "",
         details: parsed.details ?? {},
         commitments: parsed.commitments ?? [],
         follow_ups: parsed.follow_ups ?? [],
+        ...messageLeft(outcome, parsed.message_left),
       };
     } catch (err) {
-      return empty(job.endCall?.outcome ?? "partial", `Summary failed (${String(err).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`);
+      const outcome = job.endCall?.outcome ?? "partial";
+      return { ...empty(outcome, `Summary failed (${String(err).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`), ...messageLeft(outcome) };
     }
   }
 }

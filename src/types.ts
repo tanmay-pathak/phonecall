@@ -23,6 +23,9 @@ export interface Env {
 
 export type JobStatus = "dialing" | "ringing" | "connected" | "ended" | "done";
 
+// What to do on reaching voicemail. Without text, the caller words the message from the brief.
+export type Voicemail = { action: "hangup" } | { action: "message"; text?: string };
+
 export interface Job {
   id: string;
   to: string;
@@ -34,6 +37,8 @@ export interface Job {
   answerTimeoutSec: number;
   // Persona for a simulated callee; when set, the call goes to a second Grok agent instead of a phone.
   simulate?: string;
+  // Unset means hang up, unless the brief asks for a message.
+  voicemail?: Voicemail;
   origin: string;
   status: JobStatus;
   createdAt: number;
@@ -47,7 +52,7 @@ export interface Job {
   // Twilio accepted our hangup, so the call is over even if its final callback never comes.
   phoneEnded?: boolean;
   durationSec?: number;
-  endCall?: { outcome: string; notes?: string };
+  endCall?: { outcome: string; notes?: string; message_left?: boolean };
   report?: Report;
 }
 
@@ -57,6 +62,8 @@ export interface Report {
   details: Record<string, string>;
   commitments: string[];
   follow_ups: string[];
+  // Only for the "voicemail" outcome. True means the message was spoken, not that it was recorded.
+  message_left?: boolean;
 }
 
 export interface Question {
