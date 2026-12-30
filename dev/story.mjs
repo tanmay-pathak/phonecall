@@ -36,8 +36,8 @@ const REPORT = {
 
 const summary = () => Response.json({ choices: [{ message: { content: JSON.stringify(REPORT) } }] });
 
-export async function startCall(w, to = "+14155550123", brief = BRIEF) {
-  return w.call({ summary }, { to, brief, for: "Robin", answer_timeout: 60 });
+export async function startCall(w, to = "+14155550123", brief = BRIEF, answerTimeout = 60) {
+  return w.call({ summary }, { to, brief, for: "Robin", answer_timeout: answerTimeout });
 }
 
 const agent = async (c, text, ms = 5000) => {
@@ -70,11 +70,13 @@ export async function converse(c) {
   await them(c, "Okay, I've got Tuesday at 9:40 with Dr. Osei. There's a $25 fee for changes inside of 48 hours, though.", 7000);
 }
 
-export async function ask(c) {
+export const QUESTION = "Tuesday at 9:40am is open, but there's a $25 fee to move it. Is that okay?";
+
+export async function ask(c, question = QUESTION, ms = 14_000) {
   await agent(c, "Let me check on that fee with Robin. One moment, please.", 3000);
-  c.tool("request_input", JSON.stringify({ question: "Tuesday at 9:40am is open, but there's a $25 fee to move it. Is that okay?" }));
-  await until("the question", async () => (await c.events()).some((e) => e.type === "input_request"));
-  await c.stub.age(14_000);
+  c.tool("request_input", JSON.stringify({ question }));
+  await until("the question", async () => (await c.events()).some((e) => e.type === "input_request" && e.data.question === question));
+  await c.stub.age(ms);
 }
 
 // The agent is halfway through a sentence.

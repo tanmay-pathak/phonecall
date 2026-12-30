@@ -50,11 +50,11 @@ for (const design of DESIGNS) {
   await each((page) => page.getByText("Could you waive").first().waitFor());
   await shoot("live");
 
-  await each((page) => page.getByRole("button", { name: "Listen" }).click());
+  await each((page) => page.getByRole("button", { name: "Listen", exact: true }).click());
   await each((page) => page.getByText("Listening live").waitFor());
   await each((page) => page.waitForTimeout(800));
   await shoot("listening");
-  await each((page) => page.getByRole("button", { name: "Stop" }).click());
+  await each((page) => page.getByRole("button", { name: "Stop listening" }).click());
 
   await ask(c);
   await open(`calls/${c.id}`);

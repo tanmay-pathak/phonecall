@@ -1,5 +1,5 @@
 import { hangupControl, listenControl, questionCards, reportSection, transcript } from "./call-controls.js";
-import { clock, duration, note, phone, statusText } from "./call-text.js";
+import { clock, duration, exchange, note, phone, statusText } from "./call-text.js";
 import { h, setText } from "./dom.js";
 
 // The call page. The transcript reads like a script, and the controls stay within reach of a thumb.
@@ -27,11 +27,15 @@ export function callPage(root, ctx) {
       const same = before?.type === "said" && before.data.who === e.data.who;
       return h("li", { className: `line ${mine ? "agent" : "them"}${same ? " same" : ""}` }, h("span", { className: "who" }, mine ? agent : "Them"), h("p", {}, e.data.text), at);
     }
-    if (e.type === "input_request") return h("li", { className: "asked" }, h("span", { className: "who" }, `${agent} asked you`), h("p", {}, e.data.question ?? ""), at);
-    if (e.type === "answer") return h("li", { className: "asked" }, h("span", { className: "who" }, "You answered"), h("p", {}, e.data.answer), at);
+    const asked = exchange(e, agent);
+    if (asked) return h("li", { className: "asked" }, ...asked.flatMap(([who, text]) => [h("span", { className: "who" }, who), h("p", {}, text)]), at);
     const text = note(e, agent);
     return text ? h("li", { className: `note ${e.type}` }, h("p", {}, text), at) : null;
   });
+
+  const dock = h("div", { className: "dock" }, questions.el, h("div", { className: "dock-row" }, listen.el, levels));
+  // On a wide screen the header sits above the dock, and has to leave room for a question.
+  new ResizeObserver(() => root.style.setProperty("--dock", `${dock.offsetHeight}px`)).observe(dock);
 
   root.append(
     h(
@@ -45,9 +49,10 @@ export function callPage(root, ctx) {
         h("p", { className: "call-status" }, status, " ", elapsed),
         offline,
         h("details", { className: "brief" }, h("summary", {}, "The brief"), brief),
+        hangup.el,
       ),
       h("div", { className: "call-body" }, report.el, script.el),
-      h("div", { className: "dock" }, questions.el, h("div", { className: "dock-row" }, listen.el, levels, hangup.el)),
+      dock,
     ),
   );
   if (matchMedia("(min-width: 900px)").matches) /** @type {HTMLDetailsElement} */ (root.querySelector("details")).open = true;

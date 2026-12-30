@@ -82,7 +82,7 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 
 Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions and hang up.
 
-Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. Calls aren't recorded, so there is nothing to play back later.
+Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. **Mute sound** and **Stop listening** change only what you hear. Calls aren't recorded, so there is nothing to play back later.
 
 `phonecall call` prints a link to the call's page. The link shows nothing to someone who isn't signed in.
 
@@ -196,6 +196,8 @@ Running `npm run setup` again replaces the xAI registration and SIP credentials.
 ## Development
 
 `npm run verify` runs the type check, the tests and a dry-run build. The tests run the real Worker locally with Twilio and xAI faked, so they need no credentials and place no calls. They can't show how the voice agent behaves, so after a deploy that changes prompts or tools, run the [live checks](docs/live-checks.md).
+
+Deploy between calls, because a deploy can hang up a live call.
 
 `npm run preview` starts the web app on `http://localhost:8788` with a made-up call in progress, and prints the token to sign in with. `npm run preview stage` shows a second design for the call page. That design and the made-up call are in `dev/`, which is never deployed.
 

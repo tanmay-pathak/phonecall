@@ -1,6 +1,6 @@
 /** @typedef {import("../src/protocol").EventsMessage} EventsMessage */
 /** @typedef {import("../src/protocol").JobEvent} JobEvent */
-/** @typedef {{ id: string, text: string, askedAt: number, status: "pending" | "timed_out" | "answered", answer: string | null }} Question */
+/** @typedef {{ id: string, text: string, askedAt: number, status: "pending" | "timed_out" | "unanswered" | "answered", answer: string | null }} Question */
 
 const STAGES = ["dialing", "ringing", "connected", "ended", "done"];
 
@@ -14,6 +14,11 @@ export class CallState {
   speaking = false;
   /** @type {JobEvent[]} */
   events = [];
+  /**
+   * What the transcript shows. A question joins it once, as a "question", when it is answered, times out or the call ends.
+   * @type {JobEvent[]}
+   */
+  lines = [];
   /** @type {Map<string, Question>} */
   questions = new Map();
   /** How far the Worker's clock is ahead of this browser's. */
@@ -60,15 +65,26 @@ export class CallState {
     this.events.push(e);
     const { data } = e;
     const question = this.questions.get(data.id);
+    if (e.type === "done" || (e.type === "status" && data.status === "ended"))
+      for (const q of this.questions.values()) if (q.status === "pending") this.resolve(q, "unanswered", null, e);
     if (e.type === "input_request") this.questions.set(data.id, { id: data.id, text: data.question ?? "", askedAt: e.at, status: "pending", answer: null });
-    else if (e.type === "answer" && question) Object.assign(question, { status: "answered", answer: data.answer });
-    else if (e.type === "input_timeout" && question) question.status = "timed_out";
-    else if (e.type === "done" && this.call) this.call.report = data.report;
+    else if (e.type === "answer" && question) this.resolve(question, "answered", data.answer, e);
+    else if (e.type === "input_timeout" && question?.status === "pending") this.resolve(question, "timed_out", null, e);
+    else if (e.type !== "input_timeout") this.lines.push(e);
+
+    if (e.type === "done" && this.call) this.call.report = data.report;
     // Old events are replayed after `hello`, so the status only moves forward.
     else if (e.type === "status" && this.call && STAGES.indexOf(data.status) > STAGES.indexOf(this.call.status)) {
       this.call.status = data.status;
       if (data.status === "connected") this.call.answeredAt ??= e.at;
       if (data.status === "ended") this.call.endedAt ??= e.at;
     }
+  }
+
+  /** @param {Question} q @param {Question["status"]} status @param {string | null} answer @param {JobEvent} e */
+  resolve(q, status, answer, e) {
+    const late = q.status !== "pending";
+    Object.assign(q, { status, answer });
+    this.lines.push({ ...e, type: late ? "late_answer" : "question", data: { question: q.text, answer, status } });
   }
 }

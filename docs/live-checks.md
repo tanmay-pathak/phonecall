@@ -6,7 +6,7 @@ Each check is a live call that costs money. The voice model varies between calls
 
 ## Before you start
 
-1. Deploy the Worker, and install the CLI as the [README](../README.md#quick-start) describes.
+1. Deploy the Worker while no call is live, and install the CLI as the [README](../README.md#quick-start) describes.
 2. Check that setup created a simulator number. Without one, a simulated call fails with an error about `SIM_NUMBER`.
 
 In the output, `agent:` is the caller and `them:` is the other side. A line that starts with `· staying quiet` means the caller chose to say nothing. A line that starts with `# pressed` shows a keypress.
@@ -154,7 +154,9 @@ phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday
 4. Say something near the iPhone. Expected: the other phone doesn't hear it, and Safari never asks for the microphone.
 5. Lock the iPhone for 10 seconds, then unlock it. Expected: the transcript has every line once. The sound comes back, or the page offers **Listen** again.
 6. Switch the iPhone from Wi-Fi to mobile data. Expected: the page reconnects by itself, with no missing or repeated lines.
-7. Tap **Hang up**, then confirm. Expected: the call ends, and the report appears.
+7. Tap **Mute sound**, then **Unmute sound**, then **Stop listening**. Expected: only your sound changes, and the other phone notices nothing.
+8. Ask the caller something that isn't in the brief, and tap the answer box when the question appears. Expected: the question, the answer box and **Send answer** stay visible above the keyboard.
+9. Tap **Hang up**, then confirm. Expected: the call ends, and the report appears.
 
 Compare the delay before the first words, and the sound on the other phone, with a call made with `--no-listen`. Expected: no difference.
 

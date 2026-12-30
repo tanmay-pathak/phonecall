@@ -1,5 +1,5 @@
 import { hangupControl, listenControl, questionCards, reportSection } from "./call-controls.js";
-import { clock, duration, note, phone, statusText } from "./call-text.js";
+import { clock, duration, exchange, note, phone, statusText } from "./call-text.js";
 import { h, setText } from "./dom.js";
 
 // The other design for the call page. What is being said right now fills a stage, and earlier lines sit below, newest first.
@@ -23,8 +23,8 @@ export function callPage(root, ctx) {
     h(
       "main",
       { className: "stage-page" },
-      h("header", { className: "top" }, h("a", { href: "/", className: "back" }, "All calls"), h("p", {}, status, " ", elapsed)),
-      h("section", { className: "stage", "aria-label": "Now" }, number, offline, stage, questions.el, report.el, h("div", { className: "controls" }, listen.el, hangup.el)),
+      h("header", { className: "top" }, h("a", { href: "/", className: "back" }, "All calls"), h("p", {}, status, " ", elapsed), hangup.el),
+      h("section", { className: "stage", "aria-label": "Now" }, number, offline, stage, questions.el, report.el, listen.el),
       h("section", { className: "earlier", "aria-label": "Conversation" }, h("details", {}, h("summary", {}, "The brief"), brief), empty, log),
     ),
   );
@@ -33,21 +33,17 @@ export function callPage(root, ctx) {
   function line(e) {
     const agent = state.call.agentName;
     const at = h("time", { dateTime: new Date(e.at).toISOString() }, clock(e.at));
-    const said = {
-      said: () => [e.data.who === "agent" ? agent : "Them", e.data.text],
-      input_request: () => [`${agent} asked you`, e.data.question],
-      answer: () => ["You answered", e.data.answer],
-    }[e.type]?.();
-    if (said) return h("li", { className: `line ${e.data.who ?? "you"}` }, h("span", { className: "who" }, said[0]), at, h("p", {}, said[1]));
+    const said = e.type === "said" ? [[e.data.who === "agent" ? agent : "Them", e.data.text]] : exchange(e, agent);
+    if (said) return h("li", { className: `line ${e.data.who ?? "you"}` }, ...said.flatMap(([who, text]) => [h("span", { className: "who" }, who), h("p", {}, text)]), at);
     const text = note(e, agent);
     return text ? h("li", { className: "note" }, h("p", {}, text), at) : null;
   }
 
   function update() {
-    const { call, events } = state;
+    const { call, events, lines } = state;
     if (!call) return;
-    for (; shown < events.length; shown++) {
-      const el = line(events[shown]);
+    for (; shown < lines.length; shown++) {
+      const el = line(lines[shown]);
       if (el) log.append(el);
     }
     setText(number, phone(call.to));

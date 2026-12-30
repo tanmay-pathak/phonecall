@@ -47,8 +47,6 @@ export function note({ type, data }, agent) {
       return data.pressed ? `${agent} pressed ${data.pressed}` : `${agent} pressed a key`;
     case "quiet":
       return `${agent} is staying quiet, waiting ${/** @type {Record<string, string>} */ (QUIET)[data.waiting_for] ?? "for them"}`;
-    case "input_timeout":
-      return "No answer in time, so the call moved on";
     case "end_call":
       return `${agent} is hanging up`;
     case "error":
@@ -56,6 +54,21 @@ export function note({ type, data }, agent) {
     default:
       return null;
   }
+}
+
+/** A question and what came of it, as pairs of a heading and a text. Null for anything else. @param {JobEvent} e @param {string} agent @returns {[string, string][] | null} */
+export function exchange({ type, data }, agent) {
+  if (type === "late_answer") return [["You answered late", data.answer]];
+  if (type !== "question") return null;
+  /** @type {[string, string]} */
+  const result = data.status === "answered" ? ["You answered", data.answer] : ["Not answered", data.status === "timed_out" ? "The time ran out." : "The call ended first."];
+  return [[`${agent} asked you`, data.question], result];
+}
+
+/** What happens when nobody answers in time. @param {string} agent @param {number} seconds */
+export function countdown(agent, seconds) {
+  if (seconds <= 0) return `Time's up. ${agent} says they'll have to get back to them on that part, and carries on. You can still answer.`;
+  return `${seconds} ${seconds === 1 ? "second" : "seconds"} left. Then ${agent} says they'll have to get back to them on that part, and carries on.`;
 }
 
 /**
@@ -67,10 +80,10 @@ export function note({ type, data }, agent) {
 export function listening(audio, player) {
   if (audio === "ended") return { state: "ended", title: "Audio ended", detail: "Calls aren't recorded, so there's nothing to play back." };
   if (audio === "off") return { state: "unavailable", title: "No live audio", detail: "Listening was turned off for this call." };
-  if (audio === "lost") return { state: "unavailable", title: "Audio unavailable", detail: "The live audio stopped. The call is still going." };
+  if (audio === "lost") return { state: "unavailable", title: "Audio unavailable", detail: "The live audio stopped, and can't be restarted for this call." };
   if (player === "failed") return { state: "unavailable", title: "Audio unavailable", detail: "This browser couldn't start the audio." };
   if (player === "idle") return { state: "ready", title: "Live audio", detail: audio === "waiting" ? "Audio starts when they pick up." : "Hear both sides. They can't hear you." };
   if (player === "connecting" || audio === "waiting") return { state: "connecting", title: "Connecting", detail: audio === "waiting" ? "Audio starts when they pick up." : "Waiting for the audio." };
-  if (player === "muted") return { state: "muted", title: "Muted", detail: "The call goes on. They can't hear you." };
+  if (player === "muted") return { state: "muted", title: "Sound muted", detail: "Only your sound is off. The call isn't affected." };
   return { state: "live", title: "Listening live", detail: "They can't hear you." };
 }

@@ -1,4 +1,4 @@
-import { listening, outcomeText } from "./call-text.js";
+import { countdown, listening, outcomeText } from "./call-text.js";
 import { h, setText } from "./dom.js";
 
 // The parts of a call page that do something. The page decides where they go and how they look.
@@ -18,7 +18,7 @@ export function listenControl({ state, player }) {
   const title = h("strong", { className: "listen-title" });
   const detail = h("span", { className: "listen-detail" });
   const main = h("button", { type: "button", className: "listen-main", on: { click: press } });
-  const stop = h("button", { type: "button", className: "listen-stop", on: { click: () => player.stop() } }, "Stop");
+  const stop = h("button", { type: "button", className: "listen-stop", on: { click: () => player.stop() } }, "Stop listening");
   const el = h("section", { className: "listen", "aria-label": "Live audio" }, h("p", { className: "listen-text", role: "status" }, title, " ", detail), h("div", { className: "listen-buttons" }, main, stop));
 
   function press() {
@@ -32,7 +32,7 @@ export function listenControl({ state, player }) {
     el.dataset.state = view.state;
     setText(title, view.title);
     setText(detail, view.detail);
-    setText(main, view.state === "live" ? "Mute" : view.state === "muted" ? "Unmute" : "Listen");
+    setText(main, view.state === "live" ? "Mute sound" : view.state === "muted" ? "Unmute sound" : "Listen");
     main.hidden = !["ready", "live", "muted"].includes(view.state) && !(player.state === "failed" && state.audio === "live");
     stop.hidden = player.state === "idle" || player.state === "failed";
   }
@@ -109,12 +109,42 @@ export function questionCards({ state, reply }) {
     for (const [id, { card, left }] of cards) {
       const q = state.questions.get(id);
       if (!q || !state.call) continue;
-      const seconds = Math.ceil((q.askedAt + state.call.answerTimeoutSec * 1000 - state.now()) / 1000);
+      const seconds = q.status === "timed_out" ? 0 : Math.ceil((q.askedAt + state.call.answerTimeoutSec * 1000 - state.now()) / 1000);
       card.dataset.status = q.status;
-      setText(left, q.status === "timed_out" ? "The call moved on. An answer can still help." : seconds > 0 ? `${state.call.agentName} is waiting. ${seconds} seconds left.` : `${state.call.agentName} is waiting.`);
+      setText(left, countdown(state.call.agentName, seconds));
     }
   }
+  keepAboveKeyboard(el);
   return { el, update, tick };
+}
+
+/**
+ * A phone keyboard covers the page without resizing it, so the styles need to know how much is still visible.
+ * @param {HTMLElement} questions
+ */
+function keepAboveKeyboard(questions) {
+  const view = visualViewport;
+  if (!view) return;
+  const { style, dataset } = document.documentElement;
+  function fit() {
+    // Zooming in also makes the visible part smaller.
+    if (!view || view.scale > 1.01) return;
+    style.setProperty("--keyboard", `${Math.max(0, Math.round(innerHeight - view.height - view.offsetTop))}px`);
+    style.setProperty("--visible", `${Math.round(view.height)}px`);
+    dataset.typing = String(view.height < 560 && questions.contains(document.activeElement));
+  }
+  function show() {
+    fit();
+    const form = dataset.typing === "true" && document.activeElement?.closest("form");
+    if (!form || !view) return;
+    const covered = form.getBoundingClientRect().bottom + 12 - view.offsetTop - view.height;
+    if (covered > 0) scrollBy(0, covered);
+  }
+  view.addEventListener("resize", show);
+  view.addEventListener("scroll", fit);
+  questions.addEventListener("focusin", show);
+  // Later, because moving things while Send answer is being tapped would make the tap miss.
+  questions.addEventListener("focusout", () => setTimeout(fit, 400));
 }
 
 /** @param {CallContext} ctx @returns {Part} */
@@ -142,7 +172,7 @@ export function hangupControl({ state, hangup }) {
       dialog.close();
       update();
     } catch (err) {
-      setText(problem, `The call is still going: ${/** @type {Error} */ (err).message}`);
+      setText(problem, `Couldn't hang up: ${/** @type {Error} */ (err).message}`);
     }
     confirm.disabled = false;
   }
@@ -195,7 +225,9 @@ const plain = (/** @type {unknown} */ v) => (typeof v === "string" ? v : JSON.st
 export function transcript({ state }, row) {
   const log = h("ol", { className: "log", role: "log", "aria-label": "Transcript" });
   // Hidden from screen readers, which would read every change. They get the finished line from the log.
-  const now = h("p", { className: "now", "aria-hidden": "true" });
+  const speaker = h("span", { className: "who" });
+  const words = h("p", {});
+  const now = h("div", { className: "now", "aria-hidden": "true" }, speaker, words);
   const empty = h("p", { className: "empty" });
   const jump = h("button", { type: "button", className: "jump", hidden: true, on: { click: () => toEnd() } }, "Jump to latest");
   const el = h("section", { className: "transcript", "aria-label": "Conversation" }, empty, log, now, jump);
@@ -226,17 +258,17 @@ export function transcript({ state }, row) {
   }).observe(document.body);
 
   function update() {
-    const { call, events } = state;
+    const { call, lines } = state;
     if (!call) return;
     let added = false;
-    for (; shown < events.length; shown++) {
-      const el = row(events[shown], events[shown - 1]);
+    for (; shown < lines.length; shown++) {
+      const el = row(lines[shown], lines[shown - 1]);
       if (el) log.append(el);
       added ||= !!el;
     }
     const partial = state.partial.trim();
-    now.dataset.who = partial ? "agent" : "them";
-    setText(now, partial || (state.speaking ? "Speaking" : ""));
+    setText(speaker, partial ? call.agentName : "Them");
+    setText(words, partial || (state.speaking ? "Speaking" : ""));
     now.hidden = !partial && !state.speaking;
     empty.hidden = log.childElementCount > 0;
     setText(empty, state.over ? "Nothing was said on this call." : "The conversation shows up here.");

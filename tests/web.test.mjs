@@ -215,6 +215,27 @@ test("words being spoken survive the replay of earlier lines", () => {
   assert.equal(state.partial, "Could you");
 });
 
+test("a question joins the transcript once, when it is resolved", () => {
+  const state = new CallState();
+  state.apply({ type: "hello", now: Date.now(), call: { status: "connected" }, audio: "off", partial: "", speaking: false });
+  let seq = 0;
+  const event = (type, data) => state.apply({ type: "event", event: { seq: ++seq, at: seq, type, data } });
+  const lines = () => state.lines.map((l) => [l.type, l.data.question, l.data.status, l.data.answer]);
+  for (const id of ["q1", "q2", "q3"]) event("input_request", { id, question: `${id}?` });
+  assert.deepEqual(lines(), []);
+
+  event("answer", { id: "q1", answer: "Yes.", late: false });
+  event("input_timeout", { id: "q2" });
+  const resolved = [["question", "q1?", "answered", "Yes."], ["question", "q2?", "timed_out", null]];
+  assert.deepEqual(lines(), resolved);
+
+  event("answer", { id: "q2", answer: "No.", late: true });
+  event("status", { status: "ended" });
+  assert.deepEqual(lines().slice(2, 4), [["late_answer", "q2?", "answered", "No."], ["question", "q3?", "unanswered", null]]);
+  event("done", { report: {} });
+  assert.equal(state.lines.filter((l) => l.type === "question").length, 3);
+});
+
 test("text on a call reaches the page unchanged, whatever it contains", async () => {
   const c = await liveCall();
   const hostile = `<img src=x onerror=alert(1)></script><script>alert(2)</script>\u202e"'&\u0000`;
