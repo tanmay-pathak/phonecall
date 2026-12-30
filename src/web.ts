@@ -8,6 +8,7 @@ import { hmac, safeEqual } from "./verify";
 const COOKIE = "__Host-phonecall";
 const SESSION_MS = 7 * 24 * 60 * 60_000;
 const MAX_ANSWER = 2000;
+const MAX_BODY = 20_000;
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 
 const error = (message: string, status: number, headers = {}) => Response.json({ error: message }, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -37,6 +38,8 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
   const [, resource, id, action] = url.pathname.split("/").filter(Boolean);
   const socket = req.headers.get("upgrade")?.toLowerCase() === "websocket";
   if ((socket || req.method !== "GET") && req.headers.get("origin") !== url.origin) return error("wrong origin", 403);
+  // Checked before signing in, so a stranger can't fill the Worker's memory. Browsers always send the length.
+  if (req.body && !(Number(req.headers.get("content-length") ?? NaN) <= MAX_BODY)) return error("request is too large", 413);
   const route = `${socket ? "SOCKET" : req.method} ${resource}${id ? "/:id" : ""}${action ? `/${action}` : ""}`;
 
   if (route === "POST session") return signIn(req, env);

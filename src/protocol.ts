@@ -2,7 +2,7 @@
 //
 // Every /app request needs the session cookie, except POST /app/session. A bearer token doesn't work here, and the cookie
 // doesn't work on /jobs or /mcp. POST, DELETE and WebSocket requests also need an Origin header that matches the Worker's.
-// Errors are { error: string } with 400, 401 (not signed in), 403 (wrong origin), 404, 409 or 429.
+// Errors are { error: string } with 400, 401 (not signed in), 403 (wrong origin), 404, 409, 413 (too large) or 429.
 //
 //   POST   /app/session            { token } -> 204 and a cookie, 401 for a wrong token, 429 with Retry-After
 //   GET    /app/session            204 if signed in, otherwise 401

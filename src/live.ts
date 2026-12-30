@@ -270,11 +270,14 @@ function parseStreamMessage(data: unknown): any {
 }
 
 // Twilio names tracks from its own side: inbound is what the person we called says.
-const TRACKS: Record<string, number> = { inbound: 0, outbound: 1 };
+const TRACKS = new Map([
+  ["inbound", 0],
+  ["outbound", 1],
+]);
 
 // One chunk in the layout that protocol.ts describes.
 function audioChunk(media: any): { at: number; bytes: Uint8Array } | null {
-  const track = TRACKS[media?.track];
+  const track = TRACKS.get(media?.track);
   const at = Number(media?.timestamp);
   if (track === undefined || !Number.isInteger(at) || at < 0 || at > 0xffffffff || typeof media.payload !== "string") return null;
   let audio: string;
