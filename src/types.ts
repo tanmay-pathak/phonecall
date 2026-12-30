@@ -7,7 +7,6 @@ export type { JobEvent, JobStatus, Report } from "./protocol";
 export interface Env {
   CALL_JOB: DurableObjectNamespace<CallJob>;
   REGISTRY: DurableObjectNamespace<Registry>;
-  // The files in web/.
   ASSETS: Fetcher;
   PHONECALL_TOKEN: string;
   XAI_API_KEY: string;

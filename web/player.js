@@ -1,4 +1,4 @@
-import { retryDelay, socketUrl } from "./api.js";
+import { CLOSED, retryDelay, socketUrl } from "./api.js";
 
 /** @typedef {"idle" | "connecting" | "playing" | "muted" | "failed"} PlayerState */
 
@@ -86,8 +86,7 @@ export class Player {
     };
     socket.onclose = (e) => {
       if (this.socket !== socket) return;
-      // The call is over, or this browser was signed out.
-      if (e.code === 4000 || e.code === 4001) return this.stop();
+      if (e.code === CLOSED.done || e.code === CLOSED.signedOut) return this.stop();
       this.set("connecting");
       this.retry = setTimeout(() => this.connect(), retryDelay(this.attempts++));
     };

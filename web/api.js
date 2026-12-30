@@ -27,5 +27,8 @@ export const signedIn = () =>
 /** @param {string} path */
 export const socketUrl = (path) => new URL(path, location.origin.replace(/^http/, "ws")).href;
 
+// Close codes from src/protocol.ts.
+export const CLOSED = { done: 4000, signedOut: 4001, unknown: 4004 };
+
 /** @param {number} attempts */
 export const retryDelay = (attempts) => Math.min(500 * 2 ** attempts, 10_000) * (0.5 + Math.random() / 2);

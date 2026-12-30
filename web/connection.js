@@ -1,4 +1,4 @@
-import { retryDelay, signedIn, socketUrl } from "./api.js";
+import { CLOSED, retryDelay, signedIn, socketUrl } from "./api.js";
 
 const PING_MS = 20_000;
 const REPLY_MS = 10_000;
@@ -69,9 +69,9 @@ export class Connection {
   async closed(code) {
     this.socket = null;
     clearTimeout(this.timer);
-    this.state = code === 4000 || code === 4001 || code === 4004 ? "closed" : "retrying";
-    if (code === 4001) return this.handlers.onSignedOut();
-    if (code === 4004) return this.handlers.onUnknown();
+    this.state = code === CLOSED.done || code === CLOSED.signedOut || code === CLOSED.unknown ? "closed" : "retrying";
+    if (code === CLOSED.signedOut) return this.handlers.onSignedOut();
+    if (code === CLOSED.unknown) return this.handlers.onUnknown();
     this.handlers.onChange();
     if (this.state === "closed") return;
     // A browser can't see why an upgrade was refused, so ask.

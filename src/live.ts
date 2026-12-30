@@ -51,7 +51,6 @@ export class Live {
 
   constructor(private call: LiveCall) {}
 
-  // Allows one audio stream for this call, if it presents this secret.
   expectStream(secret: string) {
     this.audio = "waiting";
     this.secret = secret;

@@ -74,7 +74,7 @@ async function callsPage() {
     try {
       const calls = /** @type {import("./api.js").CallRow[]} */ (await api("GET", "/calls"));
       setText(state, calls.length ? "" : "No calls yet. Start one from your agent or the phonecall CLI.");
-      // Leaves the list alone when nothing changed, so keyboard focus stays put.
+      // Keeps keyboard focus in place.
       if (JSON.stringify(calls) === shown) return;
       shown = JSON.stringify(calls);
       list.replaceChildren(...calls.map(callRow));

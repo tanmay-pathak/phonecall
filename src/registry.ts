@@ -12,8 +12,7 @@ export type JobRow = {
 
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60_000;
-// Longer than any call can last.
-const LIVE_MS = 60 * 60_000;
+const MAX_CALL_AGE_MS = 60 * 60_000;
 
 // One instance ("main") that lists jobs, matches incoming SIP legs to jobs without a header, and keeps web sessions.
 export class Registry extends DurableObject<Env> {
@@ -53,7 +52,7 @@ export class Registry extends DurableObject<Env> {
 
   private live(): string[] {
     return this.ctx.storage.sql
-      .exec<{ id: string }>(`SELECT id FROM jobs WHERE status != 'done' AND created_at > ?`, Date.now() - LIVE_MS)
+      .exec<{ id: string }>(`SELECT id FROM jobs WHERE status != 'done' AND created_at > ?`, Date.now() - MAX_CALL_AGE_MS)
       .toArray()
       .map((r) => r.id);
   }
