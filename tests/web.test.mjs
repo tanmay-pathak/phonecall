@@ -63,6 +63,9 @@ test("nothing works without a valid session", async () => {
       ["GET", "/app/calls"],
       ["POST", `/app/calls/${c.id}/hangup`],
       ["POST", `/app/calls/${c.id}/reply`],
+      ["GET", `/app/calls/${c.id}/recording`],
+      ["DELETE", `/app/calls/${c.id}/recording`],
+      ["POST", `/app/calls/${c.id}/keep-recording`],
     ])
       assert.equal(await status(method, path, { cookie: bad }), 401, `${method} ${path}`);
     for (const kind of ["events", "audio"]) assert.equal(await status("GET", `/app/calls/${c.id}/${kind}`, { cookie: bad, headers: { Upgrade: "websocket" } }), 401);
@@ -139,6 +142,7 @@ test("pages carry strict headers and no secrets, and development files aren't se
     const csp = res.headers.get("content-security-policy");
     assert.match(csp, /default-src 'none'; script-src 'self'; style-src 'self'/);
     assert.ok(!/unsafe|\*/.test(csp));
+    assert.match(csp, /media-src 'self';/);
     assert.equal(res.headers.get("x-frame-options"), "DENY");
     assert.match(res.headers.get("permissions-policy"), /microphone=\(\)/);
     assert.ok(!(await res.text()).includes(TOKEN));
@@ -276,8 +280,8 @@ test("the TwiML copies the audio and still dials xAI over SIP", async () => {
   assert.ok(!JSON.stringify([await c.watch(), (await c.api("GET", `/jobs/${c.id}`)).body, await c.stub.storedJob()]).includes(secret));
 });
 
-test("a call with listening off isn't copied at all", async () => {
-  const c = await liveCall({ listen: false });
+test("a call with listening and recording off isn't copied at all", async () => {
+  const c = await liveCall({ listen: false, record: false });
   assert.match(c.twiml, /^<Response><Dial><Sip /);
   assert.deepEqual(await c.openStream(), { refused: 403 });
   const s = await events(c);
@@ -372,8 +376,8 @@ test("a restart before the stream joins doesn't lose the audio", async () => {
   await until("audio", () => listener.packets.length > 0);
 });
 
-test("audio ends with the call, and none of it is stored", async () => {
-  const c = await liveCall();
+test("audio ends with the call, and none of it is stored unless the call is recorded", async () => {
+  const c = await liveCall({ record: false });
   const listener = await audio(c);
   const stream = await c.openStream();
   talk(stream, 0, 400);

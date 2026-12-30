@@ -33,12 +33,18 @@ export interface LiveCall {
   catchUp(after: number, audio: AudioState): EventsMessage[];
   sessionExpiry(session: string): Promise<number | null>;
   callSid(): string | undefined;
+  // The owner may listen. Without this the page never hears about the audio, which is then only recorded.
+  listenable(): boolean;
   // The stream has joined, so its secret must not work again.
   streamJoined(): void;
+  // For the recording. `audio` is mu-law that starts `at` ms into the stream.
+  audioArrived(track: number, at: number, audio: Uint8Array): void;
+  // `asPlanned` is whether Twilio said that it was stopping.
+  streamStopped(asPlanned: boolean): void;
 }
 
 // The people watching and listening to one call, and the copy of its audio from Twilio.
-// Audio only ever moves from Twilio to listeners, and is never stored. Nothing here can end or change the call.
+// Audio only ever moves from Twilio to listeners and the recording. Nothing here stores it, or can end or change the call.
 export class Live {
   private viewers = new Set<Viewer>();
   private audio: AudioState = "off";
@@ -52,7 +58,7 @@ export class Live {
   constructor(private call: LiveCall) {}
 
   expectStream(secret: string) {
-    this.audio = "waiting";
+    this.setAudio("waiting");
     this.secret = secret;
   }
 
@@ -62,17 +68,22 @@ export class Live {
 
   // The object restarted after the stream had joined. Twilio won't open another.
   streamLost() {
-    this.audio = "lost";
+    this.setAudio("lost");
   }
 
-  callEnded(listenable: boolean) {
+  // Nobody needs the audio any more.
+  dropStream() {
     this.secret = null;
     if (this.noAudio) clearTimeout(this.noAudio);
     const ws = this.stream;
     this.stream = null;
-    quietly(() => ws?.close(1000));
     this.packet = [];
-    this.setAudio(listenable ? "ended" : "off");
+    quietly(() => ws?.close(1000));
+  }
+
+  callEnded() {
+    this.dropStream();
+    this.setAudio("ended");
     this.close("audio", CLOSE.done, "call ended");
   }
 
@@ -190,7 +201,7 @@ export class Live {
     });
     const closed = () => {
       known();
-      if (this.stream === ws) this.streamStopped();
+      if (this.stream === ws) this.streamStopped(false);
     };
     ws.addEventListener("close", closed);
     ws.addEventListener("error", closed);
@@ -204,21 +215,20 @@ export class Live {
   }
 
   private onStream(msg: any) {
-    if (msg?.event === "stop") return this.streamStopped();
+    if (msg?.event === "stop") return this.streamStopped(true);
     const chunk = msg?.event === "media" ? audioChunk(msg.media) : null;
     if (!chunk) return;
     this.setAudio("live");
     this.watchForSilence();
-    this.relay(chunk);
+    // Listeners come first, so that recording can't hold them up.
+    if (this.call.listenable()) this.relay(chunk);
+    this.call.audioArrived(chunk.track, chunk.at, chunk.bytes.subarray(CHUNK_HEADER));
   }
 
-  private streamStopped() {
-    const ws = this.stream;
-    this.stream = null;
-    if (this.noAudio) clearTimeout(this.noAudio);
-    this.packet = [];
+  private streamStopped(asPlanned: boolean) {
+    this.dropStream();
     this.setAudio("lost");
-    quietly(() => ws?.close(1000));
+    this.call.streamStopped(asPlanned);
   }
 
   private watchForSilence() {
@@ -226,7 +236,8 @@ export class Live {
     this.noAudio = setTimeout(() => this.setAudio("lost"), NO_AUDIO_MS);
   }
 
-  private setAudio(state: AudioState) {
+  private setAudio(next: AudioState) {
+    const state = this.call.listenable() ? next : "off";
     if (this.audio === state) return;
     this.audio = state;
     const text = JSON.stringify({ type: "audio", state } satisfies AudioMessage);
@@ -279,8 +290,10 @@ const TRACKS = new Map([
   ["outbound", 1],
 ]);
 
+const CHUNK_HEADER = 8;
+
 // One chunk in the layout that protocol.ts describes.
-function audioChunk(media: any): { at: number; bytes: Uint8Array } | null {
+function audioChunk(media: any): { track: number; at: number; bytes: Uint8Array } | null {
   const track = TRACKS.get(media?.track);
   const at = Number(media?.timestamp);
   if (track === undefined || !Number.isInteger(at) || at < 0 || at > 0xffffffff || typeof media.payload !== "string") return null;
@@ -291,11 +304,11 @@ function audioChunk(media: any): { at: number; bytes: Uint8Array } | null {
     return null;
   }
   if (!audio.length) return null;
-  const bytes = new Uint8Array(8 + audio.length);
+  const bytes = new Uint8Array(CHUNK_HEADER + audio.length);
   const header = new DataView(bytes.buffer);
   header.setUint8(0, track);
   header.setUint16(2, audio.length, true);
   header.setUint32(4, at, true);
-  for (let i = 0; i < audio.length; i++) bytes[8 + i] = audio.charCodeAt(i);
-  return { at, bytes };
+  for (let i = 0; i < audio.length; i++) bytes[CHUNK_HEADER + i] = audio.charCodeAt(i);
+  return { track, at, bytes };
 }

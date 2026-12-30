@@ -11,6 +11,10 @@
 //   GET    /app/calls              CallRow[], newest first
 //   POST   /app/calls/:id/reply    { question_id, answer } -> { delivered: boolean }, 409 if it is already answered
 //   POST   /app/calls/:id/hangup   -> 204
+//   GET    /app/calls/:id/recording        the call's audio as a WAV file. Answers Range requests
+//   DELETE /app/calls/:id/recording        deletes the audio -> RecordingView
+//   POST   /app/calls/:id/keep-recording   never deletes it by itself -> RecordingView
+//          These three answer 404 if there is no audio, and 409 while the call is still live.
 //   GET    /app/calls/:id/events?after=<seq>   WebSocket, EventsMessage
 //   GET    /app/calls/:id/audio                WebSocket, AudioMessage and audio packets
 
@@ -42,6 +46,17 @@ export interface CallRow {
   created_at: number;
 }
 
+// off: never asked for. on: recording now. saved: over, and can be played. `deleteAt` is null if it is kept.
+// empty: over, but no audio arrived. deleting: someone on the call objected, and its audio is about to be deleted.
+// incomplete: some of the audio is missing.
+export type RecordingView =
+  | { state: "off" }
+  | { state: "on"; incomplete: boolean }
+  | { state: "saved"; incomplete: boolean; seconds: number; deleteAt: number | null }
+  | { state: "empty" }
+  | { state: "deleting" }
+  | { state: "deleted"; by: "objection" | "owner" | "expiry" };
+
 export interface CallView {
   id: string;
   to: string;
@@ -56,9 +71,10 @@ export interface CallView {
   // How long the caller waits for an answer to a question.
   answerTimeoutSec: number;
   report: Report | null;
+  recording: RecordingView;
 }
 
-// off: this call's audio isn't copied. waiting: no audio yet. live: audio is arriving.
+// off: this call can't be listened to. waiting: no audio yet. live: audio is arriving.
 // lost: the audio stopped or never came, while the call goes on. ended: the call is over.
 export type AudioState = "off" | "waiting" | "live" | "lost" | "ended";
 
@@ -72,6 +88,8 @@ export type EventsMessage =
   // Whether the other side is speaking right now.
   | { type: "speaking"; active: boolean }
   | { type: "audio"; state: AudioState }
+  // Sent on every change.
+  | { type: "recording"; recording: RecordingView }
   | { type: "pong" };
 // The page may send only the text "ping".
 

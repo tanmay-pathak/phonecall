@@ -1,4 +1,5 @@
 import { refusedNumber } from "./numbers";
+import { recordsByDefault } from "./recording";
 import type { Env, JobEvent, Voicemail } from "./types";
 
 export function job(env: Env, id: string) {
@@ -19,6 +20,7 @@ export interface StartRequest {
   voicemail?: string;
   voicemail_message?: string;
   listen?: boolean;
+  record?: boolean;
 }
 
 // Older clients still send these. The caller's name and voice come only from the deployment's settings.
@@ -38,7 +40,7 @@ function parseVoicemail({ voicemail: action, voicemail_message: text }: StartReq
   return { voicemail: { action: "message", text: text.trim() } };
 }
 
-export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; note?: string } | { error: string; status: number }> {
+export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; recording: boolean; note?: string } | { error: string; status: number }> {
   const simulate = typeof input.simulate === "string" && input.simulate.trim() ? input.simulate.trim() : undefined;
   // A simulated call goes to xAI's SIP address and never to a phone number, so there is none to check.
   const refused = simulate ? null : refusedNumber(input.to);
@@ -49,6 +51,7 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
   if (input.brief.length > 8000) return { error: "brief is too long (8000 chars max)", status: 400 };
   if (!Number.isFinite(Number(input.max_minutes ?? 10))) return { error: "max_minutes must be a number", status: 400 };
   if (input.listen !== undefined && typeof input.listen !== "boolean") return { error: "listen must be true or false", status: 400 };
+  if (input.record !== undefined && typeof input.record !== "boolean") return { error: "record must be true or false", status: 400 };
   const parsed = parseVoicemail(input);
   if ("error" in parsed) return { error: parsed.error, status: 400 };
   const id = `job_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -63,8 +66,9 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
     simulate,
     voicemail: parsed.voicemail,
     listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
+    record: input.record ?? recordsByDefault(env.RECORD, simulate ? null : input.to!),
   });
-  return "error" in result ? { error: result.error, status: result.status ?? 502 } : { job_id: id, note: ignoredNote(input) };
+  return "error" in result ? { error: result.error, status: result.status ?? 502 } : { job_id: id, recording: result.recording, note: ignoredNote(input) };
 }
 
 // Waits until the agent has a question, the call is over, or the deadline passes.
@@ -106,9 +110,17 @@ export function describe(e: JobEvent): string | null {
       return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
       return `· agent hung up: ${d.outcome}${d.message_left === undefined ? "" : d.message_left ? ", left a message" : ", no message left"}`;
+    case "recording":
+      return `· ${recordingNote(d)}`;
     case "error":
       return `! ${d.message}`;
     default:
       return null;
   }
+}
+
+function recordingNote(d: Record<string, any>): string {
+  if (d.state === "on") return "recording the call's audio";
+  if (d.state === "incomplete") return "some audio is missing from the recording";
+  return `someone objected to the recording. It stopped, and ${d.deleted ? "its audio was deleted" : "its audio will be deleted"}`;
 }

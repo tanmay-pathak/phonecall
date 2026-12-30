@@ -13,19 +13,19 @@ npm run verify
 
 It runs the type check, the tests, and a Wrangler dry-run build. It needs no credentials. Never check a change by placing a call, deploying, or running `npm run setup`.
 
-If you changed `web/`, `dev/`, `src/web.ts` or `src/live.ts`, also check the pages in Chromium:
+If you changed `web/`, `dev/`, `src/web.ts`, `src/live.ts`, `src/recording.ts` or `src/wav.ts`, also check the pages in Chromium:
 
 ```sh
 npm run check:browser
 ```
 
-It signs in, follows a fake call, listens to generated tones, answers a question and hangs up. If the browser is missing, run `npx playwright-core install chromium`. For a change to how a page looks, run `node dev/shots.mjs <folder>` with a folder outside the repo, and open the screenshots.
+It signs in, follows a fake call, listens to generated tones, answers a question and hangs up. It also plays, searches, keeps and deletes a recording. If the browser is missing, run `npx playwright-core install chromium`. For a change to how a page looks, run `node dev/shots.mjs <folder>` with a folder outside the repo, and open the screenshots.
 
 To run one test, use `node --test --test-name-pattern="watch" tests/call.test.mjs`.
 
 ## The fakes
 
-`tests/call.test.mjs` and `tests/web.test.mjs` run the real Worker and Durable Objects in local workerd. `tests/audio.test.mjs` tests the audio decoder and playback buffer in Node.
+`tests/call.test.mjs`, `tests/web.test.mjs` and `tests/recording.test.mjs` run the real Worker and Durable Objects in local workerd. `tests/audio.test.mjs` tests the audio decoder and playback buffer in Node.
 
 - `tests/fakes.mjs` answers every request that leaves the Worker, as Twilio or xAI. A request with no fake fails the run. Pass `fakes` to `w.call()` to change an answer for one call.
 - `w.signIn()`, `w.browse()` and `w.socket()` act as a browser. `c.openStream()` acts as Twilio's copy of the audio.

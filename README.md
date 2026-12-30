@@ -82,7 +82,7 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 
 Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions and hang up.
 
-Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. **Mute sound** and **Stop listening** change only what you hear. Calls aren't recorded, so there is nothing to play back later.
+Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. **Mute sound** and **Stop listening** change only what you hear. To hear a call again later, it has to be [recorded](#recordings).
 
 `phonecall call` prints a link to the call's page. The link shows nothing to someone who isn't signed in.
 
@@ -99,12 +99,48 @@ After 5 wrong tokens in 15 minutes, the Worker refuses sign-ins from that addres
 
 ### Turn listening off
 
-By default, Twilio sends a copy of every call's audio to your Worker, whether or not anyone listens. The Worker passes it on to signed-in listeners and never stores it. It has to be on before the call starts, because it can't be added later. It costs about $0.0044 a minute.
+By default, Twilio sends a copy of every call's audio to your Worker, whether or not anyone listens. The Worker passes it on to signed-in listeners, and stores it only if the call is [recorded](#recordings). It has to be on before the call starts, because it can't be added later. It costs about $0.0044 a minute.
 
 - For one call, use `--no-listen`, or `listen: false` over MCP and HTTP.
 - For every call, run `npx wrangler secret put LISTEN` and enter `off`. Then `--listen` turns it on for one call.
 
+A recorded call still sends its audio to your Worker with listening off, at the same cost, but nobody can listen live. To keep the audio out of your Worker, turn off both.
+
 The transcript works either way. Some places have rules about who may listen to a call, so check the ones that apply to you.
+
+## Recordings
+
+After a recorded call ends, its page has a player. You can play both sides, move to any point, and download the call as a WAV file. During a call, the page says whether it is being recorded.
+
+### Which calls are recorded
+
+| Call | Recorded by default | Why |
+| --- | --- | --- |
+| Simulated | Yes | Nobody is dialed |
+| Canadian area code | Yes | Canada's criminal law lets someone who is part of a call record it. Other rules can still apply |
+| US area code | No | Several states need everyone's consent |
+| Toll-free | No | It can be answered anywhere |
+
+- For one call, use `--record` or `--no-record`, or `record: true` or `record: false` over MCP and HTTP. This always wins over the default.
+- To record only the calls that ask for it, run `npx wrangler secret put RECORD` and enter `off`. Any value other than `on` does the same.
+
+**Check the law before you record.** This isn't legal advice. Recording rules depend on where each person is, and an area code doesn't prove where someone is: a person with a Canadian number can answer in a US state that needs everyone's consent. Privacy laws can add rules, above all for a business. The Canadian default assumes that the caller counts as part of the call. The caller is an AI and you aren't on the line, so check that this holds for you.
+
+The caller doesn't announce that a call is recorded. If your call needs an announcement, ask for it in the brief. The prompt tells the caller to check and answer truthfully when someone asks. If someone objects, it is told to stop the recording for good and delete its audio, and the call goes on. The written transcript is kept either way.
+
+### How long they are kept
+
+A recording is deleted 30 days after the call ends. On the call's page, **Keep** stops that, and **Delete** deletes it now. The transcript and the report stay.
+
+Deleted audio isn't gone from Cloudflare at once. Durable Objects have [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/), which can restore a call's storage to any moment in the past 30 days. Someone who can deploy to your Cloudflare account could get the audio back during that time. This app has no way to do that.
+
+### Storage
+
+Recordings are stored in the call's own Durable Object, so there is no bucket to set up. Both sides together take just under 1 MB a minute, or about 29 MB for 30 minutes. Cloudflare's free plan has 5 GB of Durable Object storage for the whole account.
+
+### Missing audio
+
+The page says that a recording is incomplete if the audio connection dropped, the Worker restarted during the call, some audio couldn't be stored, or 10 seconds or more had no audio at all. What was saved can still be played. A problem with the recording never ends the call.
 
 ## CLI
 
@@ -126,6 +162,7 @@ The transcript works either way. Some places have rules about who may listen to 
 - `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
 - `--voicemail-message` gives the exact words to leave on voicemail.
 - `--listen` and `--no-listen` choose whether you can [listen live](#turn-listening-off).
+- `--record` and `--no-record` choose whether the call is [recorded](#recordings).
 - `--simulate` describes a person or a recording for a second AI to play. Nobody is dialed.
 
 ## Writing a brief
@@ -167,14 +204,15 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 ## How it works
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
-- A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and five tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet` and `end_call`.
+- A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and seven tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet`, `check_recording`, `stop_recording` and `end_call`.
 - `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in. It also prompts the caller if nobody replies to its last words for 6 seconds, so that a silent line doesn't stay open. After a recap, the Worker waits 5 seconds for a reply. Then it prompts the caller to say thank you and goodbye instead, and hangs up if it doesn't.
 - With each `end_call`, the caller reports whether it has said goodbye. If it has, the Worker hangs up without asking it to speak again. If it hasn't, the Worker prompts it for a goodbye. Either way, the other side first gets about 4 seconds to reply to the caller's last words. The next `end_call` always hangs up. If none comes, a timer does it.
 - The caller can ask you about the same point twice at most, for example when your answer didn't fit the question. After that, the Worker tells it to get back to them instead.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
 - Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away. The `answer` event records the route in `via`: `web`, `api` (the CLI and scripts) or `mcp`. The route doesn't show whether the owner or an assistant wrote the answer, so the caller doesn't present it as the owner's words unless the answer says so.
 - When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript with low reasoning effort. If that fails or takes over 30 seconds, Grok 4.3 tries for up to 30 seconds without reasoning. If that fails too, the report holds the caller's own note instead. With `--verbose`, `summary_attempt` lines show the model and the time of each request.
-- To let you listen, TwiML `<Start><Stream>` sends Twilio's copy of both sides to the call's Durable Object, next to the SIP connection and not in its path. The stream proves itself with a random secret that works for one call. If the stream fails, the call goes on and the page says that the audio is unavailable.
+- To let you listen or to record, TwiML `<Start><Stream>` sends Twilio's copy of both sides to the call's Durable Object, next to the SIP connection and not in its path. The stream proves itself with a random secret that works for one call. If the stream fails, the call goes on and the page says that the audio is unavailable.
+- A recording uses that same copy, not Twilio's recording feature. Each side is stored as sound arrives, in 5-second pieces placed by Twilio's timestamps, so silence and gaps keep their length. The two sides are mixed only when you play or download them. An alarm in the Durable Object deletes the audio when it is due.
 - The web pages are the plain files in `web/`, served by the Worker. Signing in swaps the token for a random session cookie that scripts can't read. The pages use only that cookie, and the CLI and MCP use only the token.
 - Simulated calls dial a second xAI SIP number, where another Grok session plays the other side. That number comes from the fictional 555-0100 to 555-0199 range, so it can't be a real line.
 
@@ -191,7 +229,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 | `PHONECALL_TOKEN` | The bearer token for the API, CLI and MCP |
 | `SIP_USERNAME`, `SIP_PASSWORD`, `XAI_WEBHOOK_SECRET`, `SIM_NUMBER` | Created by setup for the xAI SIP connection |
 
-You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Alex`, `altair`, `grok-4.7`, `on`). Every call uses the same caller name and voice, so a name or voice sent with a call is ignored, and the response says so. xAI lists the [voices](https://docs.grok.com/developers/model-capabilities/audio/voice). `MAX_SIMULTANEOUS_CALLS` and `DAILY_CALL_MINUTES` set the [calling limits](#calling-limits).
+You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL`, `LISTEN` and `RECORD` with `npx wrangler secret put` to change the defaults (`Alex`, `altair`, `grok-4.7`, `on`, `on`). `RECORD` set to `on` still records only [some calls](#which-calls-are-recorded). Every call uses the same caller name and voice, so a name or voice sent with a call is ignored, and the response says so. xAI lists the [voices](https://docs.grok.com/developers/model-capabilities/audio/voice). `MAX_SIMULTANEOUS_CALLS` and `DAILY_CALL_MINUTES` set the [calling limits](#calling-limits).
 
 Running `npm run setup` again replaces the xAI registration and SIP credentials. It makes a new API token unless `PHONECALL_TOKEN` is set in your environment. Run `npm run setup -- --no-sim` to skip the simulator number.
 
@@ -236,11 +274,11 @@ Deploy between calls, because a deploy can hang up a live call.
 
 `npm run preview` starts the web app on `http://localhost:8788` with a made-up call in progress, and prints the token to sign in with. The made-up call is in `dev/`, which is never deployed.
 
-`npm run check:browser` opens the pages in Chromium, follows a fake call, and checks that its sound can be heard. It isn't part of `npm run verify`, because it needs a browser. Install one with `npx playwright-core install chromium`.
+`npm run check:browser` opens the pages in Chromium, follows a fake call, checks that its sound can be heard, and plays back a recording. It isn't part of `npm run verify`, because it needs a browser. Install one with `npx playwright-core install chromium`.
 
 ## Good to know
 
-- A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening adds about $0.0044, unless you [turn it off](#turn-listening-off).
+- A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening, recording or both add about $0.0044, unless you turn off [listening](#turn-listening-off) and [recording](#recordings).
 - The caller introduces itself by name and says who it is calling for. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. To ask for it, add a line to the brief, like "Say in your first sentence that you are an AI." Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.

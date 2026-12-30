@@ -29,7 +29,40 @@ export class CallJob extends RealCallJob {
 
   async everythingStored() {
     const tables = ["events", "questions"].map((t) => this.ctx.storage.sql.exec(`SELECT * FROM ${t}`).toArray());
-    return JSON.stringify([tables, [...(await this.ctx.storage.list())]]);
+    return JSON.stringify([tables, [...(await this.ctx.storage.list())], this.recordingRows()]);
+  }
+
+  recordingRows() {
+    const { sql } = this.ctx.storage;
+    if (!sql.exec(`SELECT name FROM sqlite_master WHERE name = 'recording'`).toArray().length) return [];
+    return sql.exec<{ track: number; window: number; bytes: number }>(`SELECT track, window, LENGTH(audio) AS bytes FROM recording ORDER BY track, window`).toArray();
+  }
+
+  // Makes every write and delete of audio fail, until it is mended.
+  breakRecording() {
+    this.ctx.storage.sql.exec(`ALTER TABLE recording RENAME TO recording_away`);
+  }
+
+  mendRecording() {
+    this.ctx.storage.sql.exec(`ALTER TABLE recording_away RENAME TO recording`);
+  }
+
+  // As if the last audio had arrived 11 seconds ago.
+  ageLastAudio() {
+    const recorder = this.recorder as unknown as { lastAudioAt: number | null };
+    if (recorder.lastAudioAt !== null) recorder.lastAudioAt -= 11_000;
+  }
+
+  // As if the 30 days had passed. Restart the object to load it.
+  expireRecording() {
+    const { kv } = this.ctx.storage;
+    kv.put("recording", { ...kv.get<object>("recording"), deleteAt: Date.now() - 1 });
+  }
+
+  // As if the call was made before there were recordings.
+  forgetRecording() {
+    this.ctx.storage.kv.delete("recording");
+    this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS recording`);
   }
 
   // Moves everything so far into the past, so a scripted call looks as long as a real one.
