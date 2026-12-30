@@ -11,13 +11,15 @@ const MS_PER_CHAR = 70;
 const PLAYBACK_GRACE_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SUMMARY_TIMEOUT_MS = 30_000;
+const SUMMARY_ATTEMPTS = 2;
 // While a call is live, the alarm checks this often that someone is still talking to the callee.
 const CHECK_MS = 30_000;
 const JOIN_MS = 20_000;
 // When the callee hangs up, xAI may close its socket just before Twilio's final callback arrives.
 const VOICE_CLOSED_GRACE_MS = 3_000;
 const HANGUP_CHECK_MS = 10_000;
-const FINALIZE_RETRY_MS = 60_000;
+// Longer than every summary attempt together.
+const FINALIZE_RETRY_MS = 90_000;
 const MAX_PRESSES_PER_PROMPT = 4;
 // After asking the agent for a goodbye, hang up anyway once nothing has happened for this long.
 const GOODBYE_MS = 20_000;
@@ -938,32 +940,37 @@ export class CallJob extends DurableObject<Env> {
     const questions = this.questions()
       .map((q) => `- ${q.question} → ${q.answer ?? "(no answer)"}`)
       .join("\n");
-    try {
-      const res = await fetch("https://api.x.ai/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: this.env.SUMMARY_MODEL || "grok-4.7",
-          messages: [{ role: "user", content: summaryPrompt(job, lines.join("\n"), questions) }],
-          response_format: { type: "json_object" },
-        }),
-        signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = await res.json<any>();
-      const parsed = JSON.parse(body.choices[0].message.content);
-      const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
-      return {
-        outcome,
-        summary: parsed.summary ?? "",
-        details: parsed.details ?? {},
-        commitments: parsed.commitments ?? [],
-        follow_ups: parsed.follow_ups ?? [],
-        ...messageLeft(outcome, parsed.message_left),
-      };
-    } catch (err) {
-      const outcome = job.endCall?.outcome ?? "partial";
-      return { ...empty(outcome, `Summary failed (${String(err).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`), ...messageLeft(outcome) };
+    let failure: unknown;
+    for (let attempt = 1; attempt <= SUMMARY_ATTEMPTS; attempt++) {
+      try {
+        const res = await fetch("https://api.x.ai/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: this.env.SUMMARY_MODEL || "grok-4.7",
+            messages: [{ role: "user", content: summaryPrompt(job, lines.join("\n"), questions) }],
+            response_format: { type: "json_object" },
+          }),
+          signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json<any>();
+        const parsed = JSON.parse(body.choices[0].message.content);
+        const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
+        return {
+          outcome,
+          summary: parsed.summary ?? "",
+          details: parsed.details ?? {},
+          commitments: parsed.commitments ?? [],
+          follow_ups: parsed.follow_ups ?? [],
+          ...messageLeft(outcome, parsed.message_left),
+        };
+      } catch (err) {
+        failure = err;
+        this.emit("debug", { summary_attempt: attempt, error: String(err).slice(0, 120) });
+      }
     }
+    const outcome = job.endCall?.outcome ?? "partial";
+    return { ...empty(outcome, `Summary failed (${String(failure).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`), ...messageLeft(outcome) };
   }
 }

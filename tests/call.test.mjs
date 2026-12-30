@@ -128,6 +128,23 @@ for (const [name, reply] of [
     await c.say("Hello?");
     c.twilio("completed").catch(() => {});
     assert.match((await c.done()).report.summary, /Summary failed/);
+    assert.equal(c.summaries, 2);
+  });
+}
+
+for (const [name, first] of [
+  ["timed out", never],
+  ["failed", status(503)],
+  ["wasn't JSON", () => Response.json({ choices: [{ message: { content: "Sorry, no." } }] })],
+]) {
+  test(`the report is written on a second try if the first ${name}`, async () => {
+    const c = await w.call({ summary: () => (c.summaries === 1 ? first() : summary("Second try.")) });
+    await c.connect();
+    await c.say("Hello?");
+    c.twilio("completed").catch(() => {});
+    assert.equal((await c.done()).report.summary, "Second try.");
+    assert.equal(c.summaries, 2);
+    assert.equal((await c.events()).filter((e) => e.type === "done").length, 1);
   });
 }
 
