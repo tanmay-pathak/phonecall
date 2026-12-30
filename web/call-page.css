@@ -254,6 +254,64 @@
   text-transform: uppercase;
 }
 
+/* Cost */
+
+.costs {
+  display: grid;
+  gap: 1rem;
+  margin-bottom: 2rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 2px solid var(--ink);
+}
+
+.costs h2 {
+  font: 700 1.625rem/1 var(--display);
+}
+
+.cost-body {
+  display: grid;
+  gap: 1rem;
+}
+
+.cost-total strong {
+  font: 700 2rem/1 var(--display);
+}
+
+.cost-group h3,
+.cost-group li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 1rem;
+  align-items: baseline;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.cost-group h3 {
+  font-size: 1.0625rem;
+}
+
+.cost-group ul {
+  list-style: none;
+}
+
+.cost-amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cost-amount small {
+  display: block;
+  color: var(--soft);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.cost-detail {
+  color: var(--soft);
+  font-size: 0.9375rem;
+}
+
 /* Recording */
 
 .playback {
@@ -580,6 +638,7 @@
   }
 
   .transcript,
+  .costs,
   .playback,
   .report {
     max-width: 44rem;

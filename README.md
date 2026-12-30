@@ -142,6 +142,29 @@ Recordings are stored in the call's own Durable Object, so there is no bucket to
 
 The page says that a recording is incomplete if the audio connection dropped, the Worker restarted during the call, some audio couldn't be stored, or 10 seconds or more had no audio at all. What was saved can still be played. A problem with the recording never ends the call.
 
+## What a call cost
+
+A finished call's page shows a total, a Twilio subtotal and an xAI subtotal, with the lines behind each. The list of calls shows each total. `phonecall report` has the same amounts under `costs`, in millionths of a US dollar.
+
+Every amount is marked. **Billed** means that the provider reported it. **Estimated** means that the Worker worked it out from usage and a list price.
+
+| Line | Mark | Where it comes from |
+| --- | --- | --- |
+| Phone call, and connection to xAI | Billed | Twilio's price for each leg of the call |
+| Copy of the audio | Estimated | $0.0044 a minute, rounded up to whole minutes. Only for a call with [listening](#turn-listening-off) or [recording](#recordings) on. Twilio's price for a call leaves it out |
+| Caller's voice | Estimated | $0.08 a minute, for the time that the voice session was open. A simulated call has a second voice, which you pay for too |
+| Text sent to the voice model | Estimated | $0.004 for each text input |
+| Writing the report | Billed | The cost that xAI returns with each request |
+
+- Twilio's price can come late. Until then the page says **Waiting for Twilio**, and the Worker asks again for about a day. After that the line says **Unavailable**.
+- A request for the report that timed out has an unknown cost. A total with an unknown part says so, and leaves that part out.
+- xAI's docs don't say whether silence is billed, how time is rounded, or what counts as a text input. If xAI sends usage during a call, `phonecall report` has it unchanged under `voiceUsage`. No amount uses it.
+- xAI also lists $0.01 a minute for telephony. Its docs don't say that this applies to your own number over SIP, so it isn't included.
+- Your phone number's monthly fee isn't part of a call, so it isn't included.
+- For a call made before the Worker tracked costs, open its page once. The Worker then asks Twilio for the price, estimates the voice from the length of the call, and saves the result. The list shows no total for that call until then.
+
+The list prices are in `src/prices.ts`, with their sources and the date they were checked. Update them there when a provider changes its prices.
+
 ## CLI
 
 | Command | What it does |
@@ -149,7 +172,7 @@ The page says that a recording is incomplete if the audio connection dropped, th
 | `phonecall call <number> --brief "…"` | Starts a call. Add `--watch` to follow it live |
 | `phonecall watch <job>` | Prints progress, then exits with one JSON line: a question to answer, or the final report |
 | `phonecall reply <job> <question-id> "…"` | Answers a question |
-| `phonecall report <job>` | Shows the summary, the questions and the transcript |
+| `phonecall report <job>` | Shows the summary, the questions, the transcript and [what the call cost](#what-a-call-cost) |
 | `phonecall transcript <job>` | Shows the transcript as plain text |
 | `phonecall list` | Lists recent calls |
 | `phonecall hangup <job>` | Ends a call now |
@@ -277,7 +300,7 @@ Deploy between calls, because a deploy can hang up a live call.
 
 ## Good to know
 
-- A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening, recording or both add about $0.0044, unless you turn off [listening](#turn-listening-off) and [recording](#recordings).
+- A call [costs](#what-a-call-cost) about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening, recording or both add about $0.0044, unless you turn off [listening](#turn-listening-off) and [recording](#recordings).
 - The caller introduces itself by name and says who it is calling for. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. To ask for it, add a line to the brief, like "Say in your first sentence that you are an AI." Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.

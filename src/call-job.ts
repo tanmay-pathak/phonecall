@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
+import { Costs } from "./costs";
 import { Live, unknownCall } from "./live";
 import { ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
-import type { CallView, RecordingView } from "./protocol";
+import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
@@ -142,14 +143,21 @@ export class CallJob extends DurableObject<Env> {
     sessionExpiry: async (session) => this.registry().sessionExpiry(session),
     callSid: () => this.job?.twilioCallSid,
     listenable: () => !!this.job?.listen,
-    streamJoined: () => this.forgetStreamSecret(),
+    streamJoined: () => {
+      this.forgetStreamSecret();
+      this.costs.streamOpened();
+    },
     audioArrived: (track, at, audio) => this.recorder.add(track, at, audio),
-    streamStopped: (asPlanned) => this.recorder.streamStopped(asPlanned),
+    streamStopped: (asPlanned) => {
+      this.recorder.streamStopped(asPlanned);
+      this.costs.streamClosed();
+    },
   });
   recorder = new Recorder(this.ctx.storage, {
     emit: (data) => this.emit("recording", data),
     changed: (recording) => this.live.send({ type: "recording", recording }),
   });
+  costs = new Costs(this.ctx.storage, this.env, async (total) => this.registry().setCost(this.job!.id, total));
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -319,6 +327,7 @@ export class CallJob extends DurableObject<Env> {
     }
     await this.save();
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+    this.costs.begin();
     this.emit("status", { status: "dialing", to: this.job.to, simulated: !!this.job.simulate });
     // The job gives up 5 minutes after maxMinutes, so no call has more audio than that.
     if (input.record) this.recorder.begin(this.job.maxMinutes + GIVE_UP_AFTER_MIN);
@@ -388,6 +397,8 @@ export class CallJob extends DurableObject<Env> {
     if (!this.job) return;
     const s = p.CallStatus;
     if (this.over) {
+      // Its price can still be looked up, even if the dial request failed.
+      this.job.twilioCallSid ??= p.CallSid;
       if (TERMINAL.has(this.job.twilioStatus ?? "")) return;
       if (TERMINAL.has(s)) {
         this.job.twilioStatus = s;
@@ -396,8 +407,12 @@ export class CallJob extends DurableObject<Env> {
       // Twilio can place a call even when the dial request fails.
       else await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
       await this.save();
-      // A finished job has no alarm left, so set one in case settling fails.
-      if (this.job.status === "done") await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+      // In case settling fails. Never later than it already is, because the alarm may be there for the recording or the costs.
+      if (this.job.status === "done") {
+        const retryAt = Date.now() + CHECK_MS;
+        const alarm = await this.ctx.storage.getAlarm();
+        if (alarm === null || retryAt < alarm) await this.ctx.storage.setAlarm(retryAt);
+      }
       await this.settle();
       return;
     }
@@ -448,6 +463,7 @@ export class CallJob extends DurableObject<Env> {
       else this.simJoining = false;
     }
     ws.accept();
+    this.costs.meter(role, ws);
     if (this.over) {
       ws.close(1000, "call ended");
       return { error: "no live job" };
@@ -527,7 +543,31 @@ export class CallJob extends DurableObject<Env> {
       transcript: this.events(0)
         .filter((e) => e.type === "said")
         .map((e) => ({ at: e.at, who: e.data.who, text: e.data.text })),
+      costs: await this.finishedCosts(),
+      voiceUsage: this.costs.voiceUsage,
     };
+  }
+
+  async showCosts(): Promise<CostsView | { error: string; status: number }> {
+    if (!this.job) return { error: "unknown call", status: 404 };
+    if (this.job.status !== "done") return { error: "the call isn't finished", status: 409 };
+    return (await this.finishedCosts()) ?? { error: "the costs couldn't be worked out. Try again", status: 503 };
+  }
+
+  // The first look at a call made before there were costs starts the lookup. Later looks only read what is saved.
+  private async finishedCosts(): Promise<CostsView | null> {
+    const job = this.job!;
+    if (job.status !== "done") return null;
+    this.costs.recall(job, () => ({
+      streamed: !!job.listen || this.recorder.view.state !== "off",
+      summarized: this.events(0).some((e) => e.type === "said"),
+    }));
+    const at = this.costs.nextAt;
+    const alarm = await this.ctx.storage.getAlarm();
+    // Never later than it already is, because the alarm may be there for the call's minutes or its recording.
+    if (alarm === null) await this.setFinalAlarm();
+    else if (at !== null && at < alarm) await this.ctx.storage.setAlarm(at);
+    return this.costs.view(job);
   }
 
   async alarm() {
@@ -544,6 +584,8 @@ export class CallJob extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
         return;
       }
+      // Last, so that waiting for Twilio holds up nothing else.
+      await this.costs.tend(job);
       // Twilio's last callback can come in the meantime and set an alarm of its own, which gets here again.
       if ((await this.ctx.storage.getAlarm()) === null) await this.setFinalAlarm();
       return;
@@ -767,6 +809,7 @@ export class CallJob extends DurableObject<Env> {
         this.recorder.stop();
         if (!job.listen) {
           this.live.dropStream();
+          this.costs.streamClosed();
           this.forgetStreamSecret();
         }
         this.output(callId, this.recorder.forCaller, true);
@@ -1040,6 +1083,7 @@ export class CallJob extends DurableObject<Env> {
     this.setStatus("ended", { reason: job.endReason });
     this.live.callEnded();
     this.recorder.finish(job.endedAt);
+    this.costs.finish(job);
     for (const timer of [this.openerTimer, this.hangupTimer, this.goodbyeTimer, this.quietTimer, this.simTimer]) if (timer) clearTimeout(timer);
     for (const ws of [this.agent, this.sim]) {
       try {
@@ -1066,11 +1110,11 @@ export class CallJob extends DurableObject<Env> {
     await this.setFinalAlarm();
   }
 
-  // A finished call needs an alarm only to delete its recording.
+  // A finished call needs an alarm only to delete its recording and to look up its costs.
   private async setFinalAlarm() {
-    const at = this.recorder.nextAt;
-    if (at === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(at);
+    const due = [this.recorder.nextAt, this.costs.nextAt].filter((at) => at !== null);
+    if (due.length) await this.ctx.storage.setAlarm(Math.min(...due));
+    else await this.ctx.storage.deleteAlarm();
   }
 
   // One time limit covers both requests, so a model that rejects the effort gets no extra time.
@@ -1082,7 +1126,12 @@ export class CallJob extends DurableObject<Env> {
   // Null means that the model may not accept the effort, so it's worth asking again without one.
   private async requestSummary(prompt: string, model: string, effort: string | undefined, signal: AbortSignal): Promise<Record<string, any> | null> {
     const startedAt = Date.now();
-    const log = (result: object) => this.emit("debug", { summary_attempt: ++this.summaryAttempts, model, reasoning_effort: effort, ms: Date.now() - startedAt, ...result });
+    const spent = this.costs.summaryStarted(model);
+    let usage: unknown;
+    const log = (result: { error?: string; reasoning_tokens?: number }) => {
+      spent(usage, result.error);
+      this.emit("debug", { summary_attempt: ++this.summaryAttempts, model, reasoning_effort: effort, ms: Date.now() - startedAt, ...result });
+    };
     try {
       const res = await fetch("https://api.x.ai/v1/chat/completions", {
         method: "POST",
@@ -1096,6 +1145,7 @@ export class CallJob extends DurableObject<Env> {
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json<any>();
+      usage = body.usage;
       const parsed = JSON.parse(body.choices[0].message.content);
       if (!isObject(parsed)) throw new Error("the summary isn't an object");
       log({ reasoning_tokens: body.usage?.completion_tokens_details?.reasoning_tokens });

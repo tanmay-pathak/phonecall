@@ -32,6 +32,9 @@ const SECRETS = {
 export const never = () => new Promise(() => {});
 export const status = (code, body = {}) => () => Response.json(body, { status: code });
 
+// A call as Twilio returns it. A price of null means that it isn't known yet.
+export const price = (amount, unit = "USD") => ({ status: "completed", price: amount, price_unit: unit });
+
 // Polls until `check` returns something truthy, and fails instead of hanging.
 export async function until(what, check, ms = 5000) {
   const deadline = Date.now() + ms;
@@ -181,6 +184,7 @@ class FakeCall {
     this.xaiCallId = `xai-test-${n}`;
     this.dials = 0;
     this.phoneHangups = [];
+    this.priceLookups = [];
     this.xaiHangups = 0;
     this.summaries = 0;
     this.summaryRequests = [];
@@ -314,6 +318,12 @@ async function network(req, calls, unexpected) {
   const url = new URL(req.url);
   const path = url.pathname;
   const answer = (c, name, fallback) => (c.fakes[name] ?? fallback)(c);
+  if (url.hostname === "api.twilio.com" && req.method === "GET") {
+    const parent = url.searchParams.get("ParentCallSid");
+    const c = calls.find((c) => c.sid === (parent ?? path.split("/").pop().replace(".json", "")));
+    c.priceLookups.push(parent ? "legs" : "call");
+    return parent ? answer(c, "legs", () => Response.json({ calls: [price("-0.01200")] })) : answer(c, "price", () => Response.json(price("-0.04200")));
+  }
   const bySid = calls.find((c) => path.endsWith(`/Calls/${c.sid}.json`));
 
   if (url.hostname === "api.twilio.com" && path.endsWith("/Calls.json")) {

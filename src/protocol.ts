@@ -15,6 +15,7 @@
 //   DELETE /app/calls/:id/recording        deletes the audio -> RecordingView
 //   POST   /app/calls/:id/keep-recording   never deletes it by itself -> RecordingView
 //          These three answer 404 if there is no audio, and 409 while the call is still live.
+//   GET    /app/calls/:id/costs            what a finished call cost -> CostsView, 409 while the call is still live
 //   GET    /app/calls/:id/events?after=<seq>   WebSocket, EventsMessage
 //   GET    /app/calls/:id/audio                WebSocket, AudioMessage and audio packets
 
@@ -38,12 +39,33 @@ export interface JobEvent {
   data: Record<string, any>;
 }
 
+// Amounts are whole millionths of a US dollar.
+// billed: the provider reported it. estimated: worked out from usage and a list price.
+// waiting: Twilio hasn't reported it yet. unavailable: nobody will, and `detail` says why.
+export type CostLine = { provider: "twilio" | "xai"; label: string; detail: string } & ({ state: "billed" | "estimated"; micros: number } | { state: "waiting" | "unavailable" });
+
+// Adds up the known amounts. `micros` is null if there are none, and `missing` says whether any line has no amount.
+export interface CostSum {
+  micros: number | null;
+  basis: "billed" | "estimated" | "mixed" | null;
+  missing: "waiting" | "unavailable" | null;
+}
+
+export interface CostsView {
+  total: CostSum;
+  twilio: CostSum;
+  xai: CostSum;
+  lines: CostLine[];
+}
+
 export interface CallRow {
   id: string;
   to: string;
   brief: string;
   status: JobStatus;
   created_at: number;
+  // Null until the call's costs have been worked out. For a call made before there were costs, that is when someone opens it.
+  cost: CostSum | null;
 }
 
 // off: never asked for. on: recording now. saved: over, and can be played. `deleteAt` is null if it is kept.

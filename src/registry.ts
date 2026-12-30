@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { callDay, checkLimits, type Refusal } from "./limits";
+import type { CostSum } from "./protocol";
 import type { Env, JobStatus } from "./types";
 
 export type JobRow = {
@@ -9,6 +10,7 @@ export type JobRow = {
   created_at: number;
   attached: number;
   brief: string;
+  cost: CostSum | null;
 };
 
 const MAX_FAILURES = 5;
@@ -24,6 +26,8 @@ export class Registry extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, "to" TEXT, status TEXT, created_at INTEGER, attached INTEGER DEFAULT 0, brief TEXT)`);
+    // Added after the first version. `cost` is JSON.
+    if (!ctx.storage.sql.exec(`SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'cost'`).toArray().length) ctx.storage.sql.exec(`ALTER TABLE jobs ADD COLUMN cost TEXT`);
     // `minutes` is what the call reserved, and then what it used.
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, day TEXT, minutes INTEGER, hold_until INTEGER, settled INTEGER DEFAULT 0)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, expires_at INTEGER)`);
@@ -75,9 +79,16 @@ export class Registry extends DurableObject<Env> {
     if (fields.attached) this.ctx.storage.sql.exec(`UPDATE jobs SET attached = 1 WHERE id = ?`, id);
   }
 
+  setCost(id: string, cost: CostSum) {
+    this.ctx.storage.sql.exec(`UPDATE jobs SET cost = ? WHERE id = ?`, JSON.stringify(cost), id);
+  }
+
   list(limit: number): JobRow[] {
     this.closeLostJobs(Date.now());
-    return this.ctx.storage.sql.exec<JobRow>(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?`, limit).toArray();
+    return this.ctx.storage.sql
+      .exec<Omit<JobRow, "cost"> & { cost: string | null }>(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?`, limit)
+      .toArray()
+      .map((row) => ({ ...row, cost: row.cost ? JSON.parse(row.cost) : null }));
   }
 
   // Most recent live job whose voice agent hasn't joined yet.

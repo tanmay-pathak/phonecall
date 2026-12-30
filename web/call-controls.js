@@ -10,6 +10,7 @@ import { h, setText } from "./dom.js";
  * @property {() => "connecting" | "open" | "retrying" | "closed"} connection
  * @property {(id: string, answer: string) => Promise<void>} reply
  * @property {() => Promise<void>} hangup
+ * @property {() => Promise<import("../src/protocol").CostsView>} loadCosts
  * @property {() => Promise<void>} keepRecording
  * @property {() => Promise<void>} deleteRecording
  * @property {() => Promise<void>} playbackFailed

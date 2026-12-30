@@ -10,6 +10,8 @@ const realAbortTimeout = AbortSignal.timeout;
 globalThis.setTimeout = ((fn: () => void, ms = 0) => realSetTimeout(fn, ms / SPEED)) as typeof setTimeout;
 AbortSignal.timeout = (ms) => realAbortTimeout.call(AbortSignal, Math.ceil(ms / SPEED));
 
+type Span = { startedAt: number; endedAt: number | null };
+
 export class CallJob extends RealCallJob {
   async storedJob() {
     return (await this.ctx.storage.get<Job>("job")) ?? null;
@@ -53,10 +55,10 @@ export class CallJob extends RealCallJob {
     if (recorder.lastAudioAt !== null) recorder.lastAudioAt -= 11_000;
   }
 
-  // As if the 30 days had passed. Restart the object to load it.
-  expireRecording() {
+  // As if the 30 days had passed, or will soon. Restart the object to load it.
+  expireRecording(inMs = -1) {
     const { kv } = this.ctx.storage;
-    kv.put("recording", { ...kv.get<object>("recording"), deleteAt: Date.now() - 1 });
+    kv.put("recording", { ...kv.get<object>("recording"), deleteAt: Date.now() + inMs });
   }
 
   // As if the call was made before there were recordings.
@@ -69,12 +71,27 @@ export class CallJob extends RealCallJob {
   async age(ms: number) {
     this.ctx.storage.sql.exec(`UPDATE events SET at = at - ?`, ms);
     this.ctx.storage.sql.exec(`UPDATE questions SET asked_at = asked_at - ?, answered_at = answered_at - ?`, ms, ms);
+    const costs = (this.costs as unknown as { saved: { sessions: Span[]; stream: Span | null; lookupAt: number | null } | null }).saved;
+    if (costs) {
+      for (const span of [...costs.sessions, costs.stream]) {
+        if (!span) continue;
+        span.startedAt -= ms;
+        if (span.endedAt) span.endedAt -= ms;
+      }
+      if (costs.lookupAt) costs.lookupAt -= ms;
+      this.ctx.storage.kv.put("costs", costs);
+    }
     const { job } = this;
     if (!job) return;
     job.createdAt -= ms;
     if (job.answeredAt) job.answeredAt -= ms;
     if (job.endedAt) job.endedAt -= ms;
     await this.storeJob(job);
+  }
+
+  // As if the call was made before there were costs.
+  forgetCosts() {
+    this.ctx.storage.kv.delete("costs");
   }
 
   async restart() {
@@ -100,6 +117,17 @@ export class Registry extends RealRegistry {
       throw new Error("test settle failure");
     }
     super.settle(id, minutes);
+  }
+
+  private failCosts = false;
+
+  failCost(on: boolean) {
+    this.failCosts = on;
+  }
+
+  setCost(...args: Parameters<RealRegistry["setCost"]>) {
+    if (this.failCosts) throw new Error("test cost failure");
+    super.setCost(...args);
   }
 
   age(id: string, ms: number) {
