@@ -430,6 +430,12 @@ test("failed hangup requests are recorded, and the phone leg is still ended", as
   assert.match(errors, /Twilio.*503/);
 });
 
+test("the caller is told to say it's an AI assistant in its opening line", async () => {
+  const c = await w.call({}, { principal: "Alex", agent_name: "Kim" });
+  await c.connect();
+  assert.match(c.instructions(), /first sentence to each new person.*"Hi, this is Kim, an AI assistant calling for Alex/);
+});
+
 test("a hangup request that gets no answer times out", async () => {
   const c = await w.call({ xaiHangup: never });
   await c.connect();
@@ -587,7 +593,7 @@ test("the CLI passes the voicemail options on", async () => {
   const good = await cli("call", "+14155550123", "--brief", c.brief, "--voicemail-message", "Please call Robin back.");
   assert.equal(JSON.parse(good.stdout).job_id, c.id);
   await c.connect();
-  assert.match(c.instructions(), /word for word.*"Please call Robin back\."/);
+  assert.match(c.instructions(), /exactly these words.*"Please call Robin back\."/);
 });
 
 test("the voicemail choice reaches the voice agent", async () => {
@@ -597,12 +603,12 @@ test("the voicemail choice reaches the voice agent", async () => {
     return c.instructions();
   };
   const unset = await instructions();
-  assert.match(unset, /Don't leave a message unless the brief asks for one/);
+  assert.match(unset, /don't leave a message unless the brief asks for one/);
   assert.match(await instructions({ voicemail: "hangup" }), /NEVER leave a message/);
   const fromBrief = await instructions({ voicemail: "message" });
-  assert.match(fromBrief, /Leave a message.*drawn only from the brief/);
+  assert.match(fromBrief, /leave a message.*drawn only from the brief/);
   assert.doesNotMatch(fromBrief, /unless the brief asks/);
-  assert.match(await instructions({ voicemail: "message", voicemail_message: "Hi, Robin called." }), /word for word.*"Hi, Robin called\."/);
+  assert.match(await instructions({ voicemail: "message", voicemail_message: "Hi, Robin called." }), /exactly these words.*"Hi, Robin called\."/);
 });
 
 const voicemailSummary = (fields) => () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "voicemail", summary: "Voicemail.", ...fields }) } }] });
