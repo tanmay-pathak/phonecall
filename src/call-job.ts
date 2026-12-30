@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Live, unknownCall } from "./live";
 import { callerInstructions, callerTools, GOODBYE_NOTE, QUIET_CHECKS, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView } from "./protocol";
+import type { Refusal } from "./limits";
 import type { Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
@@ -250,7 +251,7 @@ export class CallJob extends DurableObject<Env> {
     this.live.signOut(session);
   }
 
-  async start(input: StartInput): Promise<{ ok: true } | { error: string }> {
+  async start(input: StartInput): Promise<{ ok: true } | { error: string; status?: number }> {
     if (this.job) return { error: "job already exists" };
     const env = this.env;
     this.job = {
@@ -269,9 +270,14 @@ export class CallJob extends DurableObject<Env> {
       status: "dialing",
       createdAt: Date.now(),
     };
+    // Before anything is stored, so that a refused call leaves no job behind.
+    const refused = await this.reserve(this.job);
+    if (refused) {
+      this.job = null;
+      return refused;
+    }
     await this.save();
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
-    await this.registry().add(this.job.id, this.job.to, this.job.brief);
     this.emit("status", { status: "dialing", to: this.job.to, simulated: !!this.job.simulate });
 
     // When the callee answers, Twilio bridges them to our xAI SIP number; the header tells the webhook which job it is.
@@ -302,9 +308,10 @@ export class CallJob extends DurableObject<Env> {
     const dialed = await this.dial(params);
     if ("error" in dialed) {
       this.emit("error", { message: `Twilio refused the call: ${dialed.error}` });
+      this.job.notPlaced = dialed.refused && !this.job.twilioCallSid;
       await this.endPhoneLeg();
       await this.finalize("failed");
-      return dialed;
+      return { error: dialed.error };
     }
     this.job.twilioCallSid = dialed.sid;
     await this.save();
@@ -312,13 +319,25 @@ export class CallJob extends DurableObject<Env> {
     return { ok: true };
   }
 
-  private async dial(params: URLSearchParams): Promise<{ sid: string } | { error: string }> {
+  private async reserve(job: Job): Promise<Refusal | null> {
+    try {
+      return await this.registry().reserve(job.id, job.to, job.brief, job.maxMinutes);
+    } catch (err) {
+      console.error("couldn't check the calling limits", err);
+      // The reservation may have been stored even though the answer was lost.
+      await this.registry().discard(job.id).catch(() => {});
+      return { error: "no call was placed: the calling limits couldn't be checked. Try again in a minute", status: 503 };
+    }
+  }
+
+  // Only a 4xx answer other than a timeout proves that Twilio placed no call. After any other failure it may have.
+  private async dial(params: URLSearchParams): Promise<{ sid: string } | { error: string; refused: boolean }> {
     try {
       const res = await this.twilio("Calls.json", params);
       const body = await res.json<{ sid?: string; message?: string }>().catch(() => null);
-      return res.ok && body?.sid ? { sid: body.sid } : { error: body?.message ?? `twilio ${res.status}` };
+      return res.ok && body?.sid ? { sid: body.sid } : { error: body?.message ?? `twilio ${res.status}`, refused: res.status >= 400 && res.status < 500 && res.status !== 408 };
     } catch (err) {
-      return { error: String(err) };
+      return { error: String(err), refused: false };
     }
   }
 
@@ -326,8 +345,15 @@ export class CallJob extends DurableObject<Env> {
     if (!this.job) return;
     const s = p.CallStatus;
     if (this.over) {
+      if (TERMINAL.has(this.job.twilioStatus ?? "")) return;
+      if (TERMINAL.has(s)) {
+        this.job.twilioStatus = s;
+        this.job.durationSec = Number(p.CallDuration ?? 0);
+      }
       // Twilio can place a call even when the dial request fails.
-      if (!TERMINAL.has(this.job.twilioStatus ?? "") && !TERMINAL.has(s)) await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
+      else await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
+      await this.save();
+      await this.settle();
       return;
     }
     this.job.twilioCallSid ??= p.CallSid;
@@ -464,6 +490,7 @@ export class CallJob extends DurableObject<Env> {
     if (!job) return;
     if (job.status === "done") {
       await this.registry().update(job.id, { status: "done" });
+      await this.settle();
       return;
     }
     const answered = job.answeredAt || job.xaiCallId;
@@ -858,10 +885,12 @@ export class CallJob extends DurableObject<Env> {
   private async hangUpPhone(sid: string, status: "completed" | "canceled"): Promise<boolean> {
     try {
       const res = await this.twilio(`Calls/${sid}.json`, new URLSearchParams({ Status: status }));
-      if (res.ok) return true;
-      const body = await res.json<{ code?: number }>().catch(() => null);
+      const body = res.ok ? null : await res.json<{ code?: number }>().catch(() => null);
       // 21220: the call isn't in progress any more.
-      if (status === "completed" && body?.code === 21220) return true;
+      if (res.ok || (status === "completed" && body?.code === 21220)) {
+        if (status === "completed") this.job!.phoneCompleted = true;
+        return true;
+      }
       this.emit("error", { message: `Twilio hangup failed: ${res.status}` });
     } catch (err) {
       this.emit("error", { message: `Twilio hangup failed: ${String(err)}` });
@@ -880,6 +909,22 @@ export class CallJob extends DurableObject<Env> {
   }
 
   // ---- Wrap-up ----
+
+  // Reports the minutes used, once the phone call is known to be over. Until then the reservation stays, and it expires by itself.
+  private async settle() {
+    const minutes = this.minutesUsed(this.job!);
+    if (minutes !== null) await this.registry().settle(this.job!.id, minutes);
+  }
+
+  private minutesUsed(job: Job): number | null {
+    if (job.notPlaced) return 0;
+    const finished = TERMINAL.has(job.twilioStatus ?? "");
+    if (!finished && !job.phoneCompleted) return null;
+    if (job.durationSec) return Math.ceil(job.durationSec / 60);
+    if (finished && job.twilioStatus !== "completed" && !job.answeredAt) return 0;
+    // Twilio gave no length, so measure it here.
+    return Math.min(job.maxMinutes, Math.ceil((Date.now() - (job.answeredAt ?? job.createdAt)) / 60_000));
+  }
 
   // Safe to call again at any point: a concurrent call joins the first, and a later one resumes it.
   private finalize(reason: string): Promise<void> {
@@ -910,6 +955,8 @@ export class CallJob extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + FINALIZE_RETRY_MS);
     await this.save();
     await this.ctx.storage.delete(STREAM_SECRET);
+    // Before the summary, so the next call doesn't wait for it. A failure here is made up for below.
+    await this.settle().catch((err) => console.error("couldn't settle the call's minutes", err));
 
     job.report ??= await this.summarize(job.endReason);
     job.status = "done";
@@ -918,6 +965,7 @@ export class CallJob extends DurableObject<Env> {
     this.emit("done", { report: job.report });
     this.live.callDone();
     await this.registry().update(job.id, { status: "done" });
+    await this.settle();
     await this.ctx.storage.deleteAlarm();
   }
 

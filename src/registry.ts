@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { callDay, checkLimits, type Refusal } from "./limits";
 import type { Env, JobStatus } from "./types";
 
 export type JobRow = {
@@ -13,13 +14,18 @@ export type JobRow = {
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 const MAX_CALL_AGE_MS = 60 * 60_000;
+// Twilio ends a call at its own time limit, max_minutes after the answer. This adds time to ring,
+// and for the job's own check, which gives up 5 minutes after max_minutes.
+const HOLD_MARGIN_MIN = 10;
 
-// One instance ("main") that lists jobs, matches incoming SIP legs to jobs without a header, and keeps web sessions.
+// One instance ("main") that lists jobs, enforces the calling limits, matches incoming SIP legs to jobs without a header, and keeps web sessions.
 export class Registry extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, "to" TEXT, status TEXT, created_at INTEGER, attached INTEGER DEFAULT 0, brief TEXT)`);
+    // `minutes` is what the call reserved, and then what it used.
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, day TEXT, minutes INTEGER, hold_until INTEGER, settled INTEGER DEFAULT 0)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, expires_at INTEGER)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sign_in_failures (source TEXT, at INTEGER)`);
     // A flood of attempts must not slow down calls, which use this object too.
@@ -27,8 +33,40 @@ export class Registry extends DurableObject<Env> {
     ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS failures_by_time ON sign_in_failures (at)`);
   }
 
-  add(id: string, to: string, brief: string) {
-    this.ctx.storage.sql.exec(`INSERT INTO jobs (id, "to", status, created_at, brief) VALUES (?, ?, 'dialing', ?, ?)`, id, to, Date.now(), brief.slice(0, 200));
+  // Checks the limits, reserves the call's minutes and lists the job. There is no await, so no other call can come in between.
+  reserve(id: string, to: string, brief: string, minutes: number): Refusal | null {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    this.closeLostJobs(now);
+    sql.exec(`DELETE FROM reservations WHERE day < ? AND hold_until <= ?`, callDay(now), now);
+    const inUse = sql
+      .exec<{ calls: number; minutes: number }>(
+        `SELECT COUNT(CASE WHEN settled = 0 AND hold_until > ? THEN 1 END) AS calls, COALESCE(SUM(CASE WHEN day = ? THEN minutes END), 0) AS minutes FROM reservations`,
+        now,
+        callDay(now),
+      )
+      .one();
+    const refused = checkLimits(this.env, inUse, minutes);
+    if (refused) return refused;
+    sql.exec(`INSERT INTO reservations (id, day, minutes, hold_until) VALUES (?, ?, ?, ?)`, id, callDay(now), minutes, now + (minutes + HOLD_MARGIN_MIN) * 60_000);
+    sql.exec(`INSERT INTO jobs (id, "to", status, created_at, brief) VALUES (?, ?, 'dialing', ?, ?)`, id, to, now, brief.slice(0, 200));
+    return null;
+  }
+
+  // Replaces the reservation with the minutes used. Only the first report counts.
+  settle(id: string, minutes: number) {
+    this.ctx.storage.sql.exec(`UPDATE reservations SET minutes = ?, settled = 1 WHERE id = ? AND settled = 0`, minutes, id);
+  }
+
+  // Forgets a job that was never dialed.
+  discard(id: string) {
+    this.ctx.storage.sql.exec(`DELETE FROM reservations WHERE id = ?`, id);
+    this.ctx.storage.sql.exec(`DELETE FROM jobs WHERE id = ?`, id);
+  }
+
+  // A job that never reported back stops counting as a live call here. Its reserved minutes still count for its day.
+  private closeLostJobs(now: number) {
+    this.ctx.storage.sql.exec(`UPDATE jobs SET status = 'done' WHERE status != 'done' AND id IN (SELECT id FROM reservations WHERE settled = 0 AND hold_until <= ?)`, now);
   }
 
   update(id: string, fields: { status?: JobStatus; attached?: boolean }) {
@@ -38,6 +76,7 @@ export class Registry extends DurableObject<Env> {
   }
 
   list(limit: number): JobRow[] {
+    this.closeLostJobs(Date.now());
     return this.ctx.storage.sql.exec<JobRow>(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?`, limit).toArray();
   }
 
