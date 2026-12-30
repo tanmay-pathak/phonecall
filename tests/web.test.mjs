@@ -166,8 +166,8 @@ test("a page gets what already happened, then what happens next, in order", asyn
   assert.equal(s.messages[0].call.to, "+14155550123");
   c.voice({ type: "response.created" });
   c.voice({ type: "response.output_audio_transcript.delta", delta: "Hi, " });
-  c.voice({ type: "response.output_audio_transcript.delta", delta: "I'm an AI" });
-  await until("the partial text", () => s.messages.some((m) => m.type === "partial" && m.text === "Hi, I'm an AI"));
+  c.voice({ type: "response.output_audio_transcript.delta", delta: "this is Alex" });
+  await until("the partial text", () => s.messages.some((m) => m.type === "partial" && m.text === "Hi, this is Alex"));
   c.voice({ type: "input_audio_buffer.speech_started" });
   await until("the speaking sign", () => s.messages.some((m) => m.type === "speaking" && m.active));
   await c.twilio("completed");

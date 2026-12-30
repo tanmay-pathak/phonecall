@@ -1,6 +1,6 @@
 # phonecall
 
-Let your agent make phone calls. A Grok Voice agent places the call through Twilio, says it is an AI assistant calling for you, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
+Let your agent make phone calls. A Grok Voice agent places the call through Twilio, gives its name, says that it is calling for you, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
 
 ![How an agent makes a phone call](media/how-it-works.png)
 
@@ -155,10 +155,10 @@ Choose what happens on voicemail for each call. The MCP and HTTP fields are `voi
 | --- | --- |
 | None | Hangs up, unless the brief asks for a message |
 | `--voicemail hangup` | Always hangs up without a message |
-| `--voicemail message` | Leaves a short message worded from the brief, and says it's an AI assistant calling for you |
+| `--voicemail message` | Leaves a short message worded from the brief, with the caller's name and who it is calling for |
 | `--voicemail-message "…"` | Leaves your text word for word, up to 1000 characters |
 
-Your own text is spoken as written, so say in it who is calling and that the caller is an AI assistant.
+Your own text is spoken as written, so say in it who is calling. If you need to disclose that the caller is an AI, say that in it too.
 
 When a call reaches voicemail, the report's outcome is `voicemail`. Its `message_left` field says whether the caller spoke a message. It can't tell whether the voicemail system recorded it. The field is missing if neither the summary nor the caller said.
 
@@ -238,8 +238,8 @@ Deploy between calls, because a deploy can hang up a live call.
 ## Good to know
 
 - A call costs about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening adds about $0.0044, unless you [turn it off](#turn-listening-off).
-- The caller is told to say it's an AI assistant in its first sentence to each person, and never to claim to be human.
-- Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Check the rules that apply to you before calling people.
+- The caller introduces itself by name and says who it is calling for. It is told to say that it is an AI every time someone asks, and never to claim to be human. A brief can't change that.
+- Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. To ask for it, add a line to the brief, like "Say in your first sentence that you are an AI." Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 
 ## License
