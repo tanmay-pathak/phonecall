@@ -27,6 +27,11 @@ export class CallJob extends RealCallJob {
     return this.ctx.storage.getAlarm();
   }
 
+  async everythingStored() {
+    const tables = ["events", "questions"].map((t) => this.ctx.storage.sql.exec(`SELECT * FROM ${t}`).toArray());
+    return JSON.stringify([tables, [...(await this.ctx.storage.list())]]);
+  }
+
   // Moves everything so far into the past, so a scripted call looks as long as a real one.
   async age(ms: number) {
     this.ctx.storage.sql.exec(`UPDATE events SET at = at - ?`, ms);
