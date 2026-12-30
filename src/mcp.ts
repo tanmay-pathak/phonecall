@@ -15,7 +15,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        to: { type: "string", description: "Number to call in E.164 form, like +14155550100. Omit when simulating." },
+        to: { type: "string", description: "US or Canadian number to call in E.164 form, like +14155550100. Omit when simulating." },
         brief: { type: "string", description: "What to get done: goal, facts the caller may share, limits (what not to agree to), what counts as done." },
         for: { type: "string", description: "Who the call is on behalf of (defaults to the server's PRINCIPAL_NAME)." },
         as: { type: "string", description: "Name the caller gives (default Sam)." },
