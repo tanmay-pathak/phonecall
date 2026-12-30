@@ -680,6 +680,26 @@ test("a quiet turn gets an output but no prompt to speak, and later turns still 
   assert.ok((await cli("watch", c.id)).stderr.includes(line));
 });
 
+test("a few words in the same turn as a quiet turn are kept, and don't lead to another prompt", async () => {
+  const c = await openedCall();
+  await c.say("I'll have to check, could you hold on?");
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Sure, take your time." });
+  await quiet(c, "a_person");
+  c.voice({ type: "response.done" });
+  await pause(1200);
+  assert.equal(c.prompts(), 1);
+  assert.ok((await c.events()).some((e) => e.data.text === "Sure, take your time."));
+});
+
+test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
+  const c = await openedCall();
+  assert.match(c.instructions(), /Holding: when a person asks you to hold.*"sure, take your time" and call `stay_quiet` in that same turn.*once per hold/);
+  assert.doesNotMatch(c.instructions(), /Staying quiet:.*"one moment"/);
+  const { tools } = c.sent.find((m) => m.type === "session.update").session;
+  assert.match(tools.find((t) => t.name === "stay_quiet").description, /no words before or after it, except.*a person asks you to hold/);
+});
+
 test("the agent is prompted once if nothing happens after a quiet turn", async () => {
   const c = await openedCall();
   for (const [turn, waitingFor] of ["beep", "them_to_finish"].entries()) {

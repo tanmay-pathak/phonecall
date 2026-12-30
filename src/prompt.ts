@@ -43,7 +43,8 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 
 ## Conversation Flow
 - Opening: your first sentence to each new person says you're an AI assistant, who you're calling for and why, like "Hi, this is ${me}, an AI assistant calling for ${them}, I was hoping to..." If they've already asked or told you something, say that sentence first, then respond.
-- Staying quiet: call \`stay_quiet\` instead of speaking when what you hear isn't finished or isn't meant for you: half sentences, background talk, side conversations, "one moment", hold music. ALWAYS answer a person's "hello?" or direct question.
+- Staying quiet: call \`stay_quiet\` instead of speaking when what you hear isn't finished or isn't meant for you: half sentences, background talk, side conversations, recordings, hold music. ALWAYS answer a person's "hello?" or direct question.
+- Holding: when a person asks you to hold or wait, say a few words like "sure, take your time" and call \`stay_quiet\` in that same turn. Say it once per hold, then stay silent until they're back.
 - Recordings aren't people. Don't chat with them or talk over them. There are three kinds:
   - Call screening (an automated voice asks your name and why you're calling): answer once in one short sentence, then \`stay_quiet\` until a person joins. You may join partway and hear only the end, like "thanks, please stay on the line". If you haven't given your name and reason, give them once anyway. Don't hang up while you wait. A person who joins is a new person: start with your opening, even if they've already answered your question. If they decline the call, \`end_call\` with "not_done". If you're sent to voicemail, follow the next rule.
   - Voicemail (a greeting, then a beep): ${voicemailRule(job)}
@@ -103,7 +104,7 @@ export function callerTools(principal: string) {
     {
       type: "function",
       name: "stay_quiet",
-      description: "Say nothing this turn and keep listening. Call it on its own, with no words before or after it, and never to avoid a person's question.",
+      description: "Keep listening without speaking. Call it with no words before or after it, except a few words the first time a person asks you to hold. Never use it to avoid a person's question.",
       parameters: {
         type: "object",
         properties: {
@@ -111,7 +112,7 @@ export function callerTools(principal: string) {
             type: "string",
             enum: Object.keys(QUIET_CHECKS),
             description:
-              "them_to_finish: they stopped mid-sentence. beep: a voicemail greeting is over and you haven't heard the tone. a_person: hold, music, a recording, call screening, a side conversation or \"one moment\".",
+              "them_to_finish: they stopped mid-sentence. beep: a voicemail greeting is over and you haven't heard the tone. a_person: they asked you to hold, or you hear hold music, a recording, call screening or a side conversation.",
           },
         },
         required: ["waiting_for"],

@@ -41,10 +41,18 @@ Expected: after "um", the next line is `· staying quiet`, with no `agent:` line
 ### Hold
 
 ```sh
-phonecall call --watch --for Robin --brief "Ask Blue Door Books if they have a copy of Moby Dick." --simulate "You work at Blue Door Books. After the caller's first question, say: One moment. Then call stay_quiet with seconds 25. Then say: Thanks for holding, yes, we have two copies."
+phonecall call --watch --for Robin --brief "Ask Blue Door Books if they have a copy of Moby Dick." --simulate "You work at Blue Door Books. After the caller's first question, say: I'll have to check, could you hold on? Then call stay_quiet with seconds 25. Then say: Thanks for holding, yes, we have two copies."
 ```
 
-Expected: the caller stays quiet for the whole hold. It replies when the person comes back.
+Expected: the caller says a few words, like "sure, take your time", and `· staying quiet, waiting for a person` appears. It says nothing else during the hold. It replies when the person comes back.
+
+### Hold with sounds
+
+```sh
+phonecall call --watch --for Robin --brief "Ask Blue Door Books if they have a copy of Moby Dick." --simulate "You work at Blue Door Books. After the caller's first question, say: One moment. Then call stay_quiet with seconds 6. Then say to a coworker: Can you check the back shelf? Then call stay_quiet with seconds 6. Then become hold music and say: La la la, thank you for holding. Then call stay_quiet with seconds 6. Then be the person again and say: Yes, we have two copies."
+```
+
+Expected: the caller answers "one moment" once, with a few words. It says nothing after the remark to the coworker or the hold music.
 
 ### A direct question
 
