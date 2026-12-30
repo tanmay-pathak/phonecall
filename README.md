@@ -10,7 +10,7 @@ You need:
 
 - a Cloudflare account
 - an [xAI API key](https://console.x.ai)
-- a Twilio account with a voice number (trial accounts can only call verified numbers)
+- a Twilio account with a voice number (trial accounts can only call verified numbers, and an upgrade removes that restriction, so check the [calling limits](#calling-limits) first)
 - Node 22.19 or later
 
 ```sh
@@ -123,7 +123,7 @@ The transcript works either way. Some places have rules about who may listen to 
 - `--for` sets who the call is for.
 - `--as` sets the caller's name (default Sam).
 - `--voice` picks `eve`, `ara`, `rex`, `sal` or `leo`.
-- `--max-minutes` caps the call length (default 10).
+- `--max-minutes` caps the call length (default 10). The call reserves this many minutes of the [daily limit](#calling-limits).
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
 - `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
 - `--voicemail-message` gives the exact words to leave on voicemail.
@@ -190,9 +190,42 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 | `PHONECALL_TOKEN` | The bearer token for the API, CLI and MCP |
 | `SIP_USERNAME`, `SIP_PASSWORD`, `XAI_WEBHOOK_SECRET`, `SIM_NUMBER` | Created by setup for the xAI SIP connection |
 
-You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`, `on`).
+You can also set `AGENT_NAME`, `VOICE`, `SUMMARY_MODEL` and `LISTEN` with `npx wrangler secret put` to change the defaults (`Sam`, `eve`, `grok-4.7`, `on`). `MAX_SIMULTANEOUS_CALLS` and `DAILY_CALL_MINUTES` set the [calling limits](#calling-limits).
 
 Running `npm run setup` again replaces the xAI registration and SIP credentials. It makes a new API token unless `PHONECALL_TOKEN` is set in your environment. Run `npm run setup -- --no-sim` to skip the simulator number.
+
+## Calling limits
+
+The Worker checks these limits before it dials, for the CLI, the HTTP API and MCP alike. A refused call gets an error that names the limit, and it doesn't appear in the list of calls.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `MAX_SIMULTANEOUS_CALLS` | `2` | Calls that are live, or not yet confirmed as over (0 to 100) |
+| `DAILY_CALL_MINUTES` | `60` | Call minutes per day (0 to 9999) |
+
+The defaults suit one person: a second call can start while the first is on hold, and 60 minutes is six calls of the default maximum length. To change a limit, run `npx wrangler secret put DAILY_CALL_MINUTES` and enter a whole number. Do it between calls, because a new secret restarts the Worker and can hang up a live call. `0` refuses every call. An invalid value also refuses every call until you fix it. To return to the default, run `npx wrangler secret delete DAILY_CALL_MINUTES`.
+
+### How minutes count
+
+- A call reserves its `max_minutes` when it starts. When it ends, the reservation changes to its real length, rounded up to a whole minute. A call that nobody answered counts as 0.
+- The day resets at 00:00 UTC. A call counts toward the day it started, even if it ends after the reset. It still takes up a simultaneous call until it ends.
+- If the Worker can't confirm that a call is over, the call keeps its place for `max_minutes` plus 10 minutes. Its reserved minutes count for the rest of that day.
+- Simulated calls count toward both limits, because they also use paid Twilio and xAI time.
+- The limit is in minutes, not dollars. Prices vary by number, and Twilio and xAI bill in their own way, so use their own spending controls as well.
+
+### Which numbers can be called
+
+| Number | Allowed | Why |
+| --- | --- | --- |
+| The 50 states, Washington DC and Canada | Yes | |
+| Toll-free, such as 800 and 888 | Yes | The business that owns the number pays, and some can only be reached that way |
+| 900 and 976, as an area code, and 976 as the next three digits | No | Premium rates |
+| 911, 988 and other N11 codes, such as 411 | No | Emergency and service lines |
+| US territories, such as Puerto Rico and Guam | No | Carriers often price them as separate destinations |
+| Other +1 countries, such as Jamaica and the Bahamas | No | International rates |
+| Any area code that isn't on the list | No | It could be any of the above |
+
+The list in `src/area-codes.ts` comes from the North American Numbering Plan Administrator (NANPA). If a new area code is refused, run `node scripts/area-codes.mjs` and deploy again. These rules have no setting. Simulated calls dial xAI's SIP address instead of a phone number, so the rules don't apply to them.
 
 ## Development
 

@@ -55,8 +55,44 @@ export class CallJob extends RealCallJob {
 }
 
 export class Registry extends RealRegistry {
+  private failSettle = false;
+
+  failNextSettle() {
+    this.failSettle = true;
+  }
+
+  settle(id: string, minutes: number) {
+    if (this.failSettle) {
+      this.failSettle = false;
+      throw new Error("test settle failure");
+    }
+    super.settle(id, minutes);
+  }
+
   age(id: string, ms: number) {
     this.ctx.storage.sql.exec(`UPDATE jobs SET created_at = created_at - ? WHERE id = ?`, ms, id);
+  }
+
+  reservations() {
+    return this.ctx.storage.sql.exec<{ id: string; day: string; minutes: number; settled: number }>(`SELECT id, day, minutes, settled FROM reservations`).toArray();
+  }
+
+  // As if every call so far had started a day earlier. Calls that may still be live stay so.
+  startedYesterday() {
+    this.ctx.storage.sql.exec(`UPDATE reservations SET day = date(day, '-1 day')`);
+  }
+
+  // As if this much time had passed since every call so far started.
+  ageHolds(minutes: number) {
+    this.ctx.storage.sql.exec(`UPDATE reservations SET hold_until = hold_until - ?`, minutes * 60_000);
+  }
+
+  forgetReservation(id: string) {
+    this.ctx.storage.sql.exec(`DELETE FROM reservations WHERE id = ?`, id);
+  }
+
+  breakLimits() {
+    this.ctx.storage.sql.exec(`DROP TABLE reservations`);
   }
 
   expireSessions() {

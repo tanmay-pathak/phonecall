@@ -245,6 +245,15 @@ phonecall call +14155550123 --watch --voicemail hangup --brief "Ask if dinner on
 
 Expected: no message on the phone, and `message_left` is `false`.
 
+### Calling limits
+
+The tests use fake Twilio callbacks. This check shows that a real call settles its minutes.
+
+1. Set `DAILY_CALL_MINUTES` to `10`, and start a call to your own phone with `--max-minutes 10`. If you already made calls today, raise the setting by the minutes that they used.
+2. While the call is live, start another one. Expect an error that names the daily limit.
+3. End the first call within a minute, then start a call with `--max-minutes 9`. Expect it to be placed.
+4. Set `DAILY_CALL_MINUTES` back to its earlier value, or delete it.
+
 ### Listen live on an iPhone
 
 The tests check the sound in Chromium with fake tones. They can't check Safari, Twilio's real stream, or how a real call sounds.
