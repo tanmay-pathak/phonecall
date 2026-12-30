@@ -422,7 +422,7 @@ phonecall call +14155550123 --watch --for Robin --brief "Ask if dinner on Friday
 6. Switch the iPhone from Wi-Fi to mobile data. Expected: the page reconnects by itself, with no missing or repeated lines.
 7. Tap **Mute sound**, then **Unmute sound**, then **Stop listening**. Expected: only your sound changes, and the other phone notices nothing.
 8. Ask the caller something that isn't in the brief, and tap the answer box when the question appears. Expected: the question, the answer box and **Send answer** stay visible above the keyboard.
-9. Tap **Hang up**, then confirm. Expected: the call ends, and the report appears.
+9. Tap **Hang up** once. Expected: the button says **Hanging up** at once, the call ends, and the report appears.
 
 Compare the delay before the first words, and the sound on the other phone, with a call made with `--no-listen`. Expected: no difference.
 

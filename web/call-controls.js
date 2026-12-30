@@ -1,5 +1,6 @@
 import { countdown, listening, outcomeText } from "./call-text.js";
 import { h, setText } from "./dom.js";
+import { hangupButton } from "./hangup.js";
 
 // The parts of a call page that do something. The page decides where they go and how they look.
 
@@ -153,40 +154,8 @@ function keepAboveKeyboard(questions) {
 
 /** @param {CallContext} ctx @returns {Part} */
 export function hangupControl({ state, hangup }) {
-  const problem = h("p", { className: "problem", role: "alert" });
-  const confirm = h("button", { type: "button", className: "danger", on: { click: end } }, "Hang up");
-  const cancel = h("button", { type: "button", className: "secondary", on: { click: () => dialog.close() } }, "Keep going");
-  const text = h("p", { id: "hangup-text" });
-  const dialog = h("dialog", { "aria-labelledby": "hangup-title", "aria-describedby": "hangup-text" }, h("h2", { id: "hangup-title" }, "Hang up this call?"), text, problem, h("div", { className: "dialog-buttons" }, cancel, confirm));
-  const open = h("button", { type: "button", className: "hangup", on: { click: ask } }, "Hang up");
-  const el = h("div", { className: "hangup-control" }, open, dialog);
-  let requested = false;
-
-  function ask() {
-    setText(problem, "");
-    setText(text, `The line closes right away, and ${state.call?.agentName ?? "the caller"} won't say goodbye.`);
-    dialog.showModal();
-  }
-
-  async function end() {
-    confirm.disabled = true;
-    try {
-      await hangup();
-      requested = true;
-      dialog.close();
-      update();
-    } catch (err) {
-      setText(problem, `Couldn't hang up: ${/** @type {Error} */ (err).message}`);
-    }
-    confirm.disabled = false;
-  }
-
-  function update() {
-    el.hidden = !state.call || state.over;
-    if (el.hidden && dialog.open) dialog.close();
-    open.disabled = requested;
-    setText(open, requested ? "Hanging up" : "Hang up");
-  }
+  const { el } = hangupButton(hangup);
+  const update = () => void (el.hidden = !state.call || state.over);
   return { el, update };
 }
 

@@ -94,6 +94,10 @@ button.danger {
   color: #fff;
 }
 
+button[aria-disabled="true"] {
+  cursor: default;
+}
+
 input,
 textarea {
   width: 100%;
@@ -194,12 +198,15 @@ textarea {
   list-style: none;
 }
 
+.calls li {
+  border-bottom: 1px solid var(--rule);
+}
+
 .calls a {
   display: grid;
   grid-template: "number status" auto "brief brief" auto "time cost" auto / auto minmax(0, 1fr);
   gap: 0.1rem 1rem;
   padding: 0.85rem 0.25rem;
-  border-bottom: 1px solid var(--rule);
   text-decoration: none;
 }
 
@@ -246,6 +253,13 @@ textarea {
   color: var(--on-yellow);
 }
 
+.calls .hangup {
+  display: grid;
+  justify-items: end;
+  gap: 0.5rem;
+  padding: 1rem 0.25rem;
+}
+
 .calls-page footer {
   display: flex;
   flex-wrap: wrap;
@@ -265,7 +279,7 @@ textarea {
   }
 }
 
-/* Hang up */
+/* Dialogs */
 
 dialog {
   width: min(24rem, calc(100vw - 2.5rem));
