@@ -145,7 +145,9 @@ to any weekday morning next week. My date of birth is March 3, 1990, if they
 need it. Don't agree to any fee without asking me.
 ```
 
-Anything outside the brief turns into a question for you. The caller never makes up details. It never pays for or signs up to anything unless the brief allows it.
+The caller is told to ask you before it agrees to anything outside the brief. Your answer covers only what the question asked, so approving a price doesn't approve a new day. The caller is also told never to make up details, and never to pay for or sign up to anything unless the brief allows it.
+
+These are instructions to a voice model, and code can't enforce them. The model that writes the report is told to compare what was agreed with the brief and your answers, and to mark anything else with `Not approved:`, so you can call back and correct it.
 
 ## Voicemail
 
@@ -166,11 +168,11 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
 - A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and five tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet` and `end_call`.
-- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in. After a recap, the Worker prompts it to say goodbye instead, and hangs up if it doesn't.
+- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to check in. After a recap, the Worker waits 5 seconds for a reply. Then it prompts the caller to say thank you and goodbye instead, and hangs up if it doesn't.
 - The first time the caller tries to hang up on a person, `end_call` asks it to say goodbye. The next `end_call` hangs up. If none comes, a timer does it.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
 - Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away. The `answer` event records the route in `via`: `web`, `api` (the CLI and scripts) or `mcp`. The route doesn't show whether the owner or an assistant wrote the answer, so the caller doesn't present it as the owner's words unless the answer says so.
-- When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript. If that fails twice, the report holds the caller's own note instead.
+- When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript with low reasoning effort. If that fails or takes over 30 seconds, Grok 4.3 tries for up to 30 seconds without reasoning. If that fails too, the report holds the caller's own note instead. With `--verbose`, `summary_attempt` lines show the model and the time of each request.
 - To let you listen, TwiML `<Start><Stream>` sends Twilio's copy of both sides to the call's Durable Object, next to the SIP connection and not in its path. The stream proves itself with a random secret that works for one call. If the stream fails, the call goes on and the page says that the audio is unavailable.
 - The web pages are the plain files in `web/`, served by the Worker. Signing in swaps the token for a random session cookie that scripts can't read. The pages use only that cookie, and the CLI and MCP use only the token.
 - Simulated calls dial a second xAI SIP number, where another Grok session plays the other side. That number comes from the fictional 555-0100 to 555-0199 range, so it can't be a real line.
