@@ -43,9 +43,19 @@ speak(c);
 await open("");
 await each((page) => page.getByText("On the call").waitFor());
 await shoot("calls");
+const failHangup = async (page) => {
+  await page.getByRole("button", { name: "Hang up" }).click();
+  await page.getByText("Couldn't hang up.").waitFor();
+};
+await each((page) => page.route("**/hangup", (route) => route.fulfill({ status: 502, json: { error: "The phone network didn't accept it." } })));
+await each(failHangup);
+await shoot("calls-hangup-failed");
 await open(`calls/${c.id}`);
 await each((page) => page.getByText("Could you waive").first().waitFor());
 await shoot("live");
+await each(failHangup);
+await shoot("live-hangup-failed");
+await each((page) => page.unroute("**/hangup"));
 
 await each((page) => page.getByRole("button", { name: "Listen", exact: true }).click());
 await each((page) => page.getByText("Listening live").waitFor());
