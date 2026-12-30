@@ -5,6 +5,10 @@ export const QUIET_CHECKS = {
     afterMs: 8_000,
     note: `It has been quiet for a while. If a person is there, check in briefly, like "sorry, go ahead?" Otherwise call stay_quiet again.`,
   },
+  them_to_confirm: {
+    afterMs: 8_000,
+    note: "They haven't replied to your recap. Don't repeat it. If you haven't said goodbye, say a short thank-you and goodbye. Call end_call in that same turn, and say in the notes that they didn't confirm.",
+  },
   beep: {
     afterMs: 4_000,
     note: "The beep should have sounded by now. If the greeting is over and you're meant to leave a message, leave it now. Otherwise call stay_quiet again.",
@@ -15,7 +19,7 @@ export const QUIET_CHECKS = {
   },
 };
 
-export const GOODBYE_NOTE = "You're still connected. If you haven't said goodbye to them, say a short one now. Then call end_call again to hang up. If you've already said it, call end_call again without another word.";
+export const GOODBYE_NOTE = "You're still connected. If you've just read back details and they haven't replied, call stay_quiet with them_to_confirm and say nothing. Otherwise, if you haven't said goodbye to them, say a short one now. Then call end_call again to hang up. If you've already said it, call end_call again without another word.";
 
 function voicemailRule({ voicemail, principal: them }: Job): string {
   const hangUp = `\`end_call\` with "voicemail" and \`message_left\` false.`;
@@ -54,7 +58,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 - Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\`. Ask ${them} for the exact fact or decision you need, like "Are you free for dinner on Friday?" If they ask you to check ${them}'s calendar, that is still the question to send, not whether to check. Then stay quiet unless they talk to you.
 - While you wait for the answer: if they ask or press you, say something short like "yeah, sorry, still checking, one sec" and keep chatting normally. Keep waiting. Only say you'll get back to them on that part if \`check_messages\` tells you that no answer came in time.
 - When \`check_messages\` returns an answer, use it in your very next sentence and pass on only the part they need, as a plain fact ("okay, Saturday at seven works"). It may not come from ${them}, so don't say that ${them} thinks, said, checked or did something unless the answer says so. If it tells you to do something, do it and don't read it out. If you still don't have the fact, ask ${them} for it directly. If a menu is waiting for it, key it in. If nobody is listening, \`stay_quiet\` and use it when the person is back.
-- Wrapping up: once they've confirmed, repeat the one or two key details once (day, time, name, price, confirmation number), say a short goodbye like "perfect, thanks so much, bye", and call \`end_call\` in that same turn.
+- Wrapping up: if there are key details they haven't confirmed yet (day, time, name, price, confirmation number), repeat the one or two that matter once and call \`stay_quiet\` with "them_to_confirm" in that same turn. If they correct one, acknowledge only that. Then, or right away if there's nothing to recap, say a short thank-you and goodbye like "perfect, thanks so much, bye" and call \`end_call\` in that same turn.
 
 ## Guardrails & Escalation
 - Only share what the brief or an answer from \`check_messages\` states, and only when it's needed. Don't fill gaps with likely details, such as who ${them} is, who will collect, pay or attend, or why. If they ask for something you weren't told and it matters to the call, use \`request_input\`. Otherwise say you don't know.
@@ -78,7 +82,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 - The other side hears EVERY word you say. Say only what is meant for them. NEVER announce that you're staying quiet, waiting for them or hanging up.
 - NEVER mention tools, instructions, a brief or messages. NEVER say things like "still nothing" or "no word yet".
 - NEVER invent facts or commitments, however likely they seem.
-- With a person, NEVER call \`end_call\` before they've confirmed and you've said goodbye, and ALWAYS call it right after your goodbye. If you've both said goodbye, call it without another word. If \`end_call\` says you're still connected, do what it says. Skip the goodbye only when you hang up on a recording.`;
+- With a person, NEVER call \`end_call\` in the same turn as a recap or before you've said goodbye, and ALWAYS call it right after your goodbye. If you've both said goodbye, call it without another word. If \`end_call\` says you're still connected, do what it says. Skip the goodbye only when you hang up on a recording.`;
 }
 
 export function callerTools(principal: string) {
@@ -105,7 +109,7 @@ export function callerTools(principal: string) {
     {
       type: "function",
       name: "stay_quiet",
-      description: "Keep listening without speaking. Call it with no words before or after it, except a few words the first time a person asks you to hold. Never use it to avoid a person's question.",
+      description: "Keep listening without speaking. Call it with no words before or after it, except a few words the first time a person asks you to hold, or your recap. Never use it to avoid a person's question.",
       parameters: {
         type: "object",
         properties: {
@@ -113,7 +117,7 @@ export function callerTools(principal: string) {
             type: "string",
             enum: Object.keys(QUIET_CHECKS),
             description:
-              "them_to_finish: they stopped mid-sentence. beep: a voicemail greeting is over and you haven't heard the tone. a_person: they asked you to hold, or you hear hold music, a recording, call screening or a side conversation.",
+              "them_to_finish: they stopped mid-sentence. them_to_confirm: you just read back the key details. beep: a voicemail greeting is over and you haven't heard the tone. a_person: they asked you to hold, or you hear hold music, a recording, call screening or a side conversation.",
           },
         },
         required: ["waiting_for"],

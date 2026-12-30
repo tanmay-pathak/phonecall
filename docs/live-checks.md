@@ -100,6 +100,32 @@ When the question appears, answer it with `Is it 90 gram A4? And do they have at
 
 Expected: the caller asks about the weight and the packs in separate turns.
 
+### A correction after the recap
+
+```sh
+phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin." --simulate "You work at Corner Cuts. Agree to the booking. When the caller reads the details back, say: Actually, sorry, that has to be 3:30. Is that okay? After that, say goodbye only when the caller does."
+```
+
+When the question appears, answer it with `3:30 is fine`.
+
+Expected: `· staying quiet, waiting for them to confirm` follows the recap, and the caller doesn't hang up. It deals with the new time without a second full recap. Then it says thank you and goodbye once, and hangs up.
+
+### No reply to the recap
+
+```sh
+phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin." --simulate "You work at Corner Cuts. Agree to the booking. When the caller reads the details back, call stay_quiet without seconds, and never speak again."
+```
+
+Expected: about 8 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
+
+### Nothing to recap
+
+```sh
+phonecall call --watch --for Robin --brief "Tell Jamie that Robin is running ten minutes late." --simulate "You are Jamie, a person. Say: Hello? When you hear that Robin is late, say: Okay, thanks for telling me."
+```
+
+Expected: the caller says thank you and goodbye without a recap or another question, then hangs up.
+
 ### An answer that isn't the owner's
 
 ```sh

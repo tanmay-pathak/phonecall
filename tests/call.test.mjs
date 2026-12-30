@@ -599,6 +599,81 @@ test("the call goes on if the agent asks its owner something after the first end
   await until("the voice hangup", () => c.xaiHangups);
 });
 
+test("a recap that gets no reply leads to one goodbye, and the next end_call hangs up", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  await until("the prompt", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /haven't replied to your recap.*goodbye/);
+  endCall(c, { notes: "They didn't confirm." });
+  await until("the voice hangup", () => c.xaiHangups, 500);
+  assert.equal(c.prompts(), 2);
+});
+
+test("the wait for a reply starts when the recap has finished playing", async () => {
+  const c = await openedCall();
+  c.voice({ type: "response.created" });
+  c.voice({ type: "output_audio_buffer.started" });
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "response.done" });
+  await pause(300);
+  c.voice({ type: "output_audio_buffer.stopped" });
+  await pause(250);
+  assert.equal(c.prompts(), 1);
+  await until("the prompt", () => c.prompts() === 2);
+});
+
+test("a call whose recap gets no reply is hung up even if the agent never ends it", async () => {
+  const c = await openedCall();
+  for (let i = 0; i < 6 && !c.xaiHangups; i++) {
+    c.voice({ type: "response.created" });
+    await quiet(c, "them_to_confirm");
+    c.voice({ type: "response.done" });
+    await pause(500);
+  }
+  assert.equal(c.xaiHangups, 1);
+  assert.equal((await ended(c)).outcome, "partial");
+});
+
+test("a reply to the recap, even a late one, keeps the call going and the goodbye request", async () => {
+  const c = await openedCall();
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  await pause();
+  assert.equal(c.prompts(), 1);
+  await quiet(c, "them_to_confirm");
+  await until("the prompt", () => c.prompts() === 2);
+  c.voice({ type: "input_audio_buffer.speech_started" });
+  c.voice({ type: "input_audio_buffer.speech_stopped" });
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.done" });
+  await pause(1500);
+  assert.equal(c.xaiHangups, 0);
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 3);
+  assert.equal(c.xaiHangups, 0);
+});
+
+test("a recap in the same turn as end_call still gets time for a reply, then ends", async () => {
+  const c = await openedCall();
+  endCall(c);
+  await until("the request for a goodbye", () => c.prompts() === 2);
+  assert.match(c.outputs().at(-1).note, /just read back details and they haven't replied, call stay_quiet with them_to_confirm/);
+  c.voice({ type: "response.created" });
+  await quiet(c, "them_to_confirm");
+  c.voice({ type: "response.done" });
+  await until("the prompt", () => c.prompts() === 3);
+  assert.equal(c.xaiHangups, 0);
+  await until("the voice hangup", () => c.xaiHangups, 3000);
+});
+
+test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
+  const c = await w.call();
+  await c.connect();
+  assert.match(c.instructions(), /Wrapping up:.*call `stay_quiet` with "them_to_confirm" in that same turn.*right away if there's nothing to recap, say a short thank-you and goodbye/);
+  assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);
+});
+
 test("someone who is speaking when the agent ends the call isn't talked over", async () => {
   const c = await openedCall();
   c.voice({ type: "input_audio_buffer.speech_started" });

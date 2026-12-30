@@ -93,6 +93,10 @@ export class CallJob extends DurableObject<Env> {
   // The agent still has to be prompted for that goodbye.
   goodbyeDue = false;
   goodbyeTimer: ReturnType<typeof setTimeout> | null = null;
+  // Set while the agent waits for a reply to its recap.
+  awaitingConfirmation = false;
+  // The goodbye was asked for only because nobody replied to the recap, so a reply cancels it.
+  recapUnanswered = false;
   // Only their speech earns more time. Otherwise repeated quiet turns could keep a silent line open.
   heardSinceQuiet = false;
   // The call should be over by now: a hangup was sent, or the voice session is gone.
@@ -593,6 +597,7 @@ export class CallJob extends DurableObject<Env> {
       case "output_audio_buffer.cleared":
         this.audioPlaying = false;
         this.audioEndsAt = Date.now();
+        this.restartConfirmationTimer();
         if (this.heardSinceQuiet) this.extendGoodbye(GOODBYE_MS);
         if (this.hangupTimer && !this.ending) {
           clearTimeout(this.hangupTimer);
@@ -620,7 +625,8 @@ export class CallJob extends DurableObject<Env> {
         this.heardSinceQuiet = true;
         // xAI answers their speech by itself, and that turn can say the goodbye.
         this.goodbyeDue = false;
-        this.extendGoodbye(GOODBYE_SPEECH_MS);
+        if (this.recapUnanswered) this.resumeAfterRecap();
+        else this.extendGoodbye(GOODBYE_SPEECH_MS);
         this.clearQuietTimer();
         if (this.openerTimer) clearTimeout(this.openerTimer);
         break;
@@ -635,6 +641,7 @@ export class CallJob extends DurableObject<Env> {
       case "response.done":
         this.responseActive = false;
         this.setPartial("");
+        this.restartConfirmationTimer();
         if (this.hangupPending) this.scheduleHangup();
         else this.flush();
         break;
@@ -680,6 +687,7 @@ export class CallJob extends DurableObject<Env> {
         this.emit("quiet", { waiting_for: waitingFor });
         this.output(callId, { ok: true }, false);
         this.startQuietTimer(QUIET_CHECKS[waitingFor]);
+        this.awaitingConfirmation = waitingFor === "them_to_confirm";
         if (this.heardSinceQuiet) this.extendGoodbye(QUIET_CHECKS[waitingFor].afterMs + GOODBYE_MS);
         this.heardSinceQuiet = false;
         return;
@@ -724,7 +732,9 @@ export class CallJob extends DurableObject<Env> {
     this.clearQuietTimer();
     this.quietTimer = setTimeout(
       () => {
-        if (this.canPrompt) this.prompt({ answers: [], note });
+        if (!this.canPrompt) return;
+        if (this.awaitingConfirmation) this.endAfterRecap();
+        this.prompt({ answers: [], note });
       },
       Math.max(this.audioEndsAt - Date.now(), 0) + afterMs,
     );
@@ -733,6 +743,14 @@ export class CallJob extends DurableObject<Env> {
   private clearQuietTimer() {
     if (this.quietTimer) clearTimeout(this.quietTimer);
     this.quietTimer = null;
+    this.awaitingConfirmation = false;
+  }
+
+  // The agent can call stay_quiet before its recap has finished playing, so count the silence from the end of the recap.
+  private restartConfirmationTimer() {
+    if (!this.awaitingConfirmation) return;
+    this.startQuietTimer(QUIET_CHECKS.them_to_confirm);
+    this.awaitingConfirmation = true;
   }
 
   private get canPrompt() {
@@ -765,7 +783,21 @@ export class CallJob extends DurableObject<Env> {
     if (presses >= MAX_PRESSES_PER_PROMPT) this.finish({ outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
   }
 
-  // Asked at most once per call, so the next end_call always hangs up.
+  // They didn't reply to the recap. The prompt asks for the goodbye, so the next end_call hangs up, and the timer does if none comes.
+  private endAfterRecap() {
+    if (this.goodbyeTimer) return;
+    this.recapUnanswered = true;
+    this.goodbyeAsked = true;
+    this.startGoodbyeTimer(GOODBYE_MS);
+  }
+
+  private resumeAfterRecap() {
+    this.recapUnanswered = false;
+    this.goodbyeAsked = false;
+    this.clearGoodbyeTimer();
+  }
+
+  // Asked once, so the next end_call hangs up.
   private askForGoodbye(callId: string, endCall: NonNullable<Job["endCall"]>) {
     this.goodbyeAsked = true;
     this.goodbyeDue = !this.userSpeaking;
@@ -783,7 +815,7 @@ export class CallJob extends DurableObject<Env> {
     this.clearGoodbyeTimer();
     this.goodbyeTimer = setTimeout(() => {
       if (this.ending || this.over) return;
-      this.finish(this.job!.endCall!);
+      this.finish(this.job!.endCall ?? { outcome: "partial", notes: "They didn't reply to the recap." });
       // finish() waits for a turn in progress to end, and that may never happen.
       this.scheduleHangup();
     }, ms);
