@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { callerInstructions, callerTools, simulatedCalleeInstructions, summaryPrompt } from "./prompt";
+import { callerInstructions, callerTools, QUIET_CHECKS, simulatedCalleeInstructions, summaryPrompt } from "./prompt";
 import type { Env, Job, JobEvent, JobStatus, Question, Report } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
@@ -60,6 +60,7 @@ export class CallJob extends DurableObject<Env> {
   joining = false;
   simJoining = false;
   openerTimer: ReturnType<typeof setTimeout> | null = null;
+  quietTimer: ReturnType<typeof setTimeout> | null = null;
   queue: Answer[] = [];
   waiters = new Set<() => void>();
   seenTypes = new Set<string>();
@@ -396,6 +397,7 @@ export class CallJob extends DurableObject<Env> {
       case "response.created":
         this.responseActive = true;
         this.responseStartedAt = Date.now();
+        this.clearQuietTimer();
         break;
       case "response.output_audio.delta":
       case "response.output_audio_transcript.delta":
@@ -424,6 +426,7 @@ export class CallJob extends DurableObject<Env> {
       }
       case "input_audio_buffer.speech_started":
         this.userSpeaking = true;
+        this.clearQuietTimer();
         if (this.openerTimer) clearTimeout(this.openerTimer);
         break;
       case "input_audio_buffer.speech_stopped":
@@ -476,6 +479,13 @@ export class CallJob extends DurableObject<Env> {
         else this.output(callId, { answers: [], note: `${job.principal} is still checking. Don't comment on it; carry on only if they talk to you.` }, false);
         return;
       }
+      case "stay_quiet": {
+        const waitingFor = Object.hasOwn(QUIET_CHECKS, args.waiting_for) ? (args.waiting_for as keyof typeof QUIET_CHECKS) : "a_person";
+        this.emit("quiet", { waiting_for: waitingFor });
+        this.output(callId, { ok: true }, false);
+        this.startQuietTimer(QUIET_CHECKS[waitingFor]);
+        return;
+      }
       case "end_call":
         this.output(callId, { ok: true }, false);
         this.finish({ outcome: args.outcome ?? "done", notes: args.notes });
@@ -492,17 +502,40 @@ export class CallJob extends DurableObject<Env> {
 
   private respond() {
     if (!this.agent) return;
+    this.clearQuietTimer();
     send(this.agent, { type: "response.create" });
     this.responseActive = true;
   }
 
-  // Deliver answers as a check_messages tool result. A plain system message gets ignored by the model.
   private flush() {
-    if (!this.agent || this.responseActive || this.userSpeaking || this.hangupPending || !this.queue.length) return;
-    const answers = this.queue.splice(0);
+    if (this.queue.length && this.canPrompt) this.prompt({ answers: this.queue.splice(0) });
+  }
+
+  // The agent chose silence, so nothing else would make it speak if the other side is silent too.
+  private startQuietTimer({ afterMs, note }: { afterMs: number; note: string }) {
+    this.clearQuietTimer();
+    this.quietTimer = setTimeout(
+      () => {
+        if (this.canPrompt) this.prompt({ answers: [], note });
+      },
+      Math.max(this.audioEndsAt - Date.now(), 0) + afterMs,
+    );
+  }
+
+  private clearQuietTimer() {
+    if (this.quietTimer) clearTimeout(this.quietTimer);
+    this.quietTimer = null;
+  }
+
+  private get canPrompt() {
+    return !!this.agent && !this.responseActive && !this.userSpeaking && !this.hangupPending && !this.ending;
+  }
+
+  // Prompt the agent with a check_messages tool result. A plain system message gets ignored by the model.
+  private prompt(result: { answers: Answer[]; note?: string }) {
     const callId = `call-msg-${Date.now()}`;
     send(this.agent, { type: "conversation.item.create", item: { type: "function_call", call_id: callId, name: "check_messages", arguments: "{}" } });
-    send(this.agent, { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify({ answers }) } });
+    send(this.agent, { type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(result) } });
     this.respond();
   }
 
@@ -612,7 +645,7 @@ export class CallJob extends DurableObject<Env> {
     job.endedAt ??= Date.now();
     job.endReason ??= reason;
     this.setStatus("ended", { reason: job.endReason });
-    for (const timer of [this.openerTimer, this.hangupTimer]) if (timer) clearTimeout(timer);
+    for (const timer of [this.openerTimer, this.hangupTimer, this.quietTimer]) if (timer) clearTimeout(timer);
     for (const ws of [this.agent, this.sim]) {
       try {
         ws?.close(1000, "call ended");

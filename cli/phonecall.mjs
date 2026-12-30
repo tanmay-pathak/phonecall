@@ -77,6 +77,8 @@ function describe(e) {
       return `! ${d.id} timed out without an answer`;
     case "dtmf":
       return `# pressed ${d.pressed ?? "unknown keys"}`;
+    case "quiet":
+      return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
       return `· agent hung up: ${d.outcome}${d.notes ? ` (${d.notes})` : ""}`;
     case "error":

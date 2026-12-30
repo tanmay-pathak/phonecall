@@ -112,7 +112,7 @@ Anything outside the brief turns into a question for you. The caller never makes
 ## How it works
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
-- A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and four tools: `send_dtmf`, `request_input`, `check_messages` and `end_call`.
+- A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and five tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet` and `end_call`.
 - Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away.
 - When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript.
 - Simulated calls dial a second xAI SIP number, where another Grok session plays the other side. That number comes from the fictional 555-0100 to 555-0199 range, so it can't be a real line.

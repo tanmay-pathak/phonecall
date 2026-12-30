@@ -1,5 +1,21 @@
 import type { Job } from "./types";
 
+// What the caller can be quietly waiting for, how long to wait before checking in, and what to do then.
+export const QUIET_CHECKS = {
+  them_to_finish: {
+    afterMs: 8_000,
+    note: `It has been quiet for a while. If a person is there, check in briefly, like "sorry, go ahead?" Otherwise call stay_quiet again.`,
+  },
+  beep: {
+    afterMs: 4_000,
+    note: "The beep should have sounded by now. If the greeting is over and you're meant to leave a message, leave it now. Otherwise call stay_quiet again.",
+  },
+  a_person: {
+    afterMs: 60_000,
+    note: "It has been a while. If a person may be waiting for you, check in briefly. If it's still hold music, a recording or silence on hold, call stay_quiet again.",
+  },
+};
+
 // Grok Voice follows the section order from xAI's speech-to-speech prompting guide.
 export function callerInstructions(job: Job): string {
   const { agentName: me, principal: them } = job;
@@ -16,7 +32,7 @@ Stick to what is in that brief. Once it is done, or clearly can't be done on thi
 ## Conversation Flow
 - Opening: the other person has just picked up. Say hi, who you are and why you're calling in one easy sentence, like "Hi, this is ${me}, I'm calling for ${them}, I was hoping to..." If they already started talking, answer them first.
 - Phone menus: if you hear a recorded menu, listen to the options and use \`send_dtmf\` to press the right key. If nothing fits, press 0 or say "representative". Don't talk over the recording.
-- Hold: if they put you on hold or you hear hold music, stay quiet until a person talks to you, then briefly say who you are again.
+- Staying quiet: if what you hear isn't finished or isn't meant for you, say nothing and call \`stay_quiet\`. That covers half sentences, background talk, side conversations, "one moment", hold music and recordings. A person's "hello?" or direct question is meant for you, so ALWAYS answer it.
 - Voicemail: if you reach voicemail or an answering machine, don't leave a message unless the brief says to. Call \`end_call\` with outcome "voicemail".
 - Wrong place: if this isn't the right place or person, ask once where you should call instead, then wrap up.
 - Something you don't know or can't decide: don't start answering it. Say a short natural line like "one sec, let me just check on that" and call \`request_input\` with a clear, self-contained question for ${them}. Then stay quiet unless they talk to you.
@@ -68,6 +84,23 @@ export function callerTools(principal: string) {
       name: "check_messages",
       description: `Get ${principal}'s answers to questions you asked with request_input.`,
       parameters: { type: "object", properties: {} },
+    },
+    {
+      type: "function",
+      name: "stay_quiet",
+      description: "Say nothing this turn and keep listening. Call it instead of speaking, never to avoid a person's question.",
+      parameters: {
+        type: "object",
+        properties: {
+          waiting_for: {
+            type: "string",
+            enum: Object.keys(QUIET_CHECKS),
+            description:
+              "them_to_finish: they stopped mid-sentence. beep: a voicemail greeting is over and you haven't heard the tone. a_person: hold, music, a recording, call screening, a side conversation or \"one moment\".",
+          },
+        },
+        required: ["waiting_for"],
+      },
     },
     {
       type: "function",

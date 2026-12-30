@@ -79,6 +79,8 @@ export function describe(e: JobEvent): string | null {
       return `! ${d.id} timed out without an answer`;
     case "dtmf":
       return `# pressed ${d.pressed ?? "unknown keys"}`;
+    case "quiet":
+      return `· staying quiet, waiting for ${d.waiting_for.replaceAll("_", " ")}`;
     case "end_call":
       return `· agent hung up: ${d.outcome}`;
     case "error":

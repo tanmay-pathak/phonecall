@@ -437,6 +437,122 @@ test("a hangup request that gets no answer times out", async () => {
   assert.deepEqual(c.phoneHangups, ["completed"]);
 });
 
+// ---- Staying quiet ----
+
+// Long enough for any quiet timer except a_person, which takes 3 seconds here.
+const pause = (ms = 700) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A connected call whose agent has already said its opening line.
+async function openedCall(options) {
+  const c = await w.call({}, options);
+  await c.connect();
+  await until("the opening", () => c.prompts() === 1);
+  return c;
+}
+
+async function quiet(c, waiting_for) {
+  const before = c.outputs().length;
+  c.tool("stay_quiet", JSON.stringify({ waiting_for }));
+  await until("the tool output", () => c.outputs().length > before);
+}
+
+test("a quiet turn gets an output but no prompt to speak, and later turns still work", async () => {
+  const c = await openedCall();
+  await quiet(c, "a_person");
+  await pause();
+  assert.equal(c.prompts(), 1);
+  await c.say("Sorry about that, what can I get you?");
+  c.voice({ type: "response.created" });
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "A large pepperoni, please." });
+  c.voice({ type: "response.done" });
+  await until("the agent's line", async () => (await c.events()).some((e) => e.data.text === "A large pepperoni, please."));
+  c.tool("no_such_tool", "{}");
+  await until("a prompt to speak", () => c.prompts() === 2);
+  const line = "· staying quiet, waiting for a person";
+  assert.ok((await w.mcp("phonecall_watch", { job_id: c.id, timeout_seconds: 1 })).progress.includes(line));
+  await c.twilio("completed");
+  await c.done();
+  assert.ok((await cli("watch", c.id)).stderr.includes(line));
+});
+
+test("the agent is prompted once if nothing happens after a quiet turn", async () => {
+  const c = await openedCall();
+  for (const [turn, waitingFor] of ["beep", "them_to_finish"].entries()) {
+    await quiet(c, waitingFor);
+    await until("the prompt", () => c.prompts() === turn + 2);
+    assert.match(c.outputs().at(-1).note, waitingFor === "beep" ? /beep/ : /go ahead/);
+    await pause();
+    assert.equal(c.prompts(), turn + 2);
+  }
+});
+
+test("a quiet turn without a known reason waits for a person", async () => {
+  const c = await openedCall();
+  for (const args of ["{}", '{"waiting_for":"toString"}', "nonsense"]) c.tool("stay_quiet", args);
+  await until("the events", async () => (await c.events()).filter((e) => e.type === "quiet" && e.data.waiting_for === "a_person").length === 3);
+  await until("the prompt", () => c.prompts() === 2, 6000);
+  assert.match(c.outputs().at(-1).note, /hold/);
+});
+
+for (const [name, interrupt] of [
+  ["they start speaking", (c) => c.voice({ type: "input_audio_buffer.speech_started" })],
+  [
+    "they speak and stop again",
+    (c) => {
+      c.voice({ type: "input_audio_buffer.speech_started" });
+      c.voice({ type: "input_audio_buffer.speech_stopped" });
+    },
+  ],
+  [
+    "the agent answers by itself",
+    (c) => {
+      c.voice({ type: "response.created" });
+      c.voice({ type: "response.done" });
+    },
+  ],
+  ["the agent ends the call", (c) => c.tool("end_call", JSON.stringify({ outcome: "done", notes: "" }))],
+  ["a hangup is requested", (c) => w.mcp("phonecall_hangup", { job_id: c.id })],
+]) {
+  test(`the agent isn't prompted after a quiet turn once ${name}`, async () => {
+    const c = await openedCall();
+    await quiet(c, "beep");
+    await interrupt(c);
+    await pause();
+    assert.equal(c.prompts(), 1);
+  });
+}
+
+test("staying quiet after ending the call changes nothing", async () => {
+  const c = await openedCall();
+  c.tool("end_call", JSON.stringify({ outcome: "done", notes: "Ordered." }));
+  await quiet(c, "beep");
+  await until("the voice hangup", () => c.xaiHangups);
+  await pause();
+  assert.deepEqual([c.prompts(), c.xaiHangups], [1, 1]);
+});
+
+test("an answer to a question asked before a quiet turn reaches the voice agent", async () => {
+  const c = await askingCall();
+  await until("the opening", () => c.prompts() === 1);
+  await quiet(c, "a_person");
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.equal(c.prompts(), 2);
+});
+
+test("an answer that arrives while the agent is choosing to stay quiet is delivered after that turn", async () => {
+  const c = await askingCall();
+  await until("the opening", () => c.prompts() === 1);
+  c.voice({ type: "response.created" });
+  await quiet(c, "a_person");
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await pause(200);
+  assert.deepEqual(c.answersGiven(), []);
+  c.voice({ type: "response.done" });
+  await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  assert.equal(c.prompts(), 2);
+});
+
 // ---- Keypad ----
 
 test("keypad presses are readable in the MCP log and the CLI, whatever shape xAI sends", async () => {
