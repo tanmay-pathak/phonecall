@@ -4,6 +4,7 @@ import { handleMcp } from "./mcp";
 import { Registry } from "./registry";
 import type { Env } from "./types";
 import { safeEqual, verifyStandardWebhook, verifyTwilio } from "./verify";
+import { handleApp, servePage } from "./web";
 
 export { CallJob, Registry };
 
@@ -21,6 +22,12 @@ export default {
       return new Response(null, { status: 204 });
     }
 
+    // Twilio proves itself with a secret in its first message, which only the call can check.
+    if (root === "twilio" && a === "stream" && b && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if (!(await registry(env).isLive(b))) return new Response("not expected", { status: 403 });
+      return job(env, b).fetch("https://call/stream", { headers: { Upgrade: "websocket" } });
+    }
+
     if (root === "xai" && a === "webhook" && req.method === "POST") {
       const body = await req.text();
       if (!(await verifyStandardWebhook(env.XAI_WEBHOOK_SECRET, req.headers, body))) return new Response("bad signature", { status: 403 });
@@ -36,7 +43,8 @@ export default {
       return new Response(null, { status: 204 });
     }
 
-    if (root !== "jobs" && root !== "mcp") return new Response("not found", { status: 404 });
+    if (root === "app") return handleApp(req, env, url);
+    if (root !== "jobs" && root !== "mcp") return (await servePage(req, env, url)) ?? new Response("not found", { status: 404 });
     if (!safeEqual(req.headers.get("authorization") ?? "", `Bearer ${env.PHONECALL_TOKEN}`)) return json({ error: "unauthorized" }, 401);
     if (root === "mcp") return handleMcp(req, env, url.origin);
 

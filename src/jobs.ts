@@ -21,6 +21,7 @@ export interface StartRequest {
   simulate?: string;
   voicemail?: string;
   voicemail_message?: string;
+  listen?: boolean;
 }
 
 function parseVoicemail({ voicemail: action, voicemail_message: text }: StartRequest): { voicemail?: Voicemail } | { error: string } {
@@ -39,6 +40,7 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
   if (!input.principal && !env.PRINCIPAL_NAME) return { error: "say who the call is for: pass `for`, or set the PRINCIPAL_NAME secret", status: 400 };
   if (typeof input.brief !== "string" || !input.brief.trim()) return { error: "brief is required", status: 400 };
   if (input.brief.length > 8000) return { error: "brief is too long (8000 chars max)", status: 400 };
+  if (input.listen !== undefined && typeof input.listen !== "boolean") return { error: "listen must be true or false", status: 400 };
   const parsed = parseVoicemail(input);
   if ("error" in parsed) return { error: parsed.error, status: 400 };
   const id = `job_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -54,6 +56,7 @@ export async function startJob(env: Env, origin: string, input: StartRequest): P
     answerTimeoutSec: input.answer_timeout,
     simulate,
     voicemail: parsed.voicemail,
+    listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
   });
   return "error" in result ? { error: result.error, status: 502 } : { job_id: id };
 }

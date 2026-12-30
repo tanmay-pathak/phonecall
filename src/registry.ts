@@ -10,12 +10,19 @@ export type JobRow = {
   brief: string;
 };
 
-// One instance ("main") that lists jobs and matches incoming SIP legs to jobs without a header.
+const MAX_FAILURES = 5;
+const FAILURE_WINDOW_MS = 15 * 60_000;
+// Longer than any call can last.
+const LIVE_MS = 60 * 60_000;
+
+// One instance ("main") that lists jobs, matches incoming SIP legs to jobs without a header, and keeps web sessions.
 export class Registry extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, "to" TEXT, status TEXT, created_at INTEGER, attached INTEGER DEFAULT 0, brief TEXT)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, expires_at INTEGER)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sign_in_failures (source TEXT, at INTEGER)`);
   }
 
   add(id: string, to: string, brief: string) {
@@ -38,5 +45,45 @@ export class Registry extends DurableObject<Env> {
       .exec<{ id: string }>(`SELECT id FROM jobs WHERE attached = 0 AND status IN ('dialing', 'ringing', 'connected') AND created_at > ? ORDER BY created_at DESC LIMIT 1`, Date.now() - 10 * 60_000)
       .toArray()[0];
     return row?.id ?? null;
+  }
+
+  isLive(id: string): boolean {
+    return this.live().includes(id);
+  }
+
+  private live(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>(`SELECT id FROM jobs WHERE status != 'done' AND created_at > ?`, Date.now() - LIVE_MS)
+      .toArray()
+      .map((r) => r.id);
+  }
+
+  // `session` is null when the token was wrong. A blocked source is refused even with the right token, so it learns nothing.
+  signIn(source: string, session: string | null, expiresAt: number): { signedIn: boolean; retryAfterSec?: number } {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    sql.exec(`DELETE FROM sign_in_failures WHERE at <= ?`, now - FAILURE_WINDOW_MS);
+    sql.exec(`DELETE FROM sessions WHERE expires_at <= ?`, now);
+    const { n, oldest } = sql.exec<{ n: number; oldest: number | null }>(`SELECT COUNT(*) AS n, MIN(at) AS oldest FROM sign_in_failures WHERE source = ?`, source).one();
+    if (n >= MAX_FAILURES) return { signedIn: false, retryAfterSec: Math.ceil((oldest! + FAILURE_WINDOW_MS - now) / 1000) };
+    if (!session) {
+      sql.exec(`INSERT INTO sign_in_failures (source, at) VALUES (?, ?)`, source, now);
+      return { signedIn: false };
+    }
+    sql.exec(`DELETE FROM sign_in_failures WHERE source = ?`, source);
+    sql.exec(`INSERT INTO sessions (key, expires_at) VALUES (?, ?)`, session, expiresAt);
+    return { signedIn: true };
+  }
+
+  sessionExpiry(session: string): number | null {
+    const row = this.ctx.storage.sql.exec<{ expires_at: number }>(`SELECT expires_at FROM sessions WHERE key = ? AND expires_at > ?`, session, Date.now()).toArray()[0];
+    return row?.expires_at ?? null;
+  }
+
+  // Ends one session, or all of them. Returns the calls that may still have its pages connected.
+  signOut(session: string | null): string[] {
+    if (session === null) this.ctx.storage.sql.exec(`DELETE FROM sessions`);
+    else this.ctx.storage.sql.exec(`DELETE FROM sessions WHERE key = ?`, session);
+    return this.live();
   }
 }

@@ -28,6 +28,7 @@ const TOOLS = [
           description: "On voicemail, hang up or leave a message worded from the brief. By default the caller hangs up unless the brief asks for a message.",
         },
         voicemail_message: { type: "string", description: "Leave exactly this message on voicemail, up to 1000 characters. Implies voicemail: message." },
+        listen: { type: "boolean", description: "Whether the owner can listen to the call live in the web app. Set false to keep its audio out of the Worker (default: the server's LISTEN setting, normally on)." },
         simulate: { type: "string", description: "Test only: persona for a second AI that plays the other side: a person, or a recording such as a phone menu, call screening or voicemail. Nobody is dialed." },
       },
       required: ["brief"],

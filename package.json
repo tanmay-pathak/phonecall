@@ -6,15 +6,18 @@
     "phonecall": "cli/phonecall.mjs"
   },
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p web",
     "test": "node --test --test-timeout=180000 tests/*.test.mjs",
     "verify": "npm run check && npm test && wrangler deploy --dry-run",
+    "check:browser": "node dev/browser-check.mjs",
+    "preview": "node dev/preview.mjs",
     "deploy": "wrangler deploy",
     "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261104.1",
     "miniflare": "^5.20261217.1",
+    "playwright-core": "1.66.1",
     "typescript": "^5.9.0",
     "wrangler": "^4.177.0"
   }

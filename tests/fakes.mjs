@@ -39,7 +39,8 @@ export async function until(what, check, ms = 5000) {
   }
 }
 
-export async function startWorker() {
+// `assets` is the folder of pages to serve, `port` is where a browser can reach the Worker, and `speed` is how much faster its timers run.
+export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20 } = {}) {
   const outdir = `${ROOT}.wrangler/test`;
   const build = spawnSync("npx", ["wrangler", "deploy", "tests/worker.ts", "--dry-run", "--outdir", outdir], {
     cwd: ROOT,
@@ -56,11 +57,13 @@ export async function startWorker() {
       modules: true,
       scriptPath: `${outdir}/worker.js`,
       compatibilityDate: "2026-11-01",
-      bindings: SECRETS,
+      bindings: { ...SECRETS, TEST_SPEED: String(speed) },
       durableObjects: {
         CALL_JOB: { className: "CallJob", useSQLite: true },
         REGISTRY: { className: "Registry", useSQLite: true },
       },
+      assets: { directory: assets, binding: "ASSETS", routerConfig: { invoke_user_worker_ahead_of_assets: true, has_user_worker: true }, assetConfig: { html_handling: "none" } },
+      port,
       outboundService: (req) => network(req, calls, unexpected),
     }),
   );
@@ -85,6 +88,29 @@ export async function startWorker() {
     return c;
   }
 
+  // A request from a browser. `cookie` is what `signIn` returned.
+  const browse = (method, path, { cookie = "", origin = ORIGIN, body, headers = {} } = {}) =>
+    mf.dispatchFetch(ORIGIN + path, {
+      method,
+      headers: { ...(cookie && { Cookie: cookie }), ...(origin && { Origin: origin }), ...headers },
+      body: body && JSON.stringify(body),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+
+  async function signIn(ip = "203.0.113.1") {
+    const res = await browse("POST", "/app/session", { body: { token: TOKEN }, headers: { "CF-Connecting-IP": ip } });
+    if (res.status !== 204) throw new Error(`sign-in answered ${res.status}`);
+    return res.headers.get("set-cookie").split(";")[0];
+  }
+
+  // A page's WebSocket. With `reads: false` it never acknowledges audio, like a phone that lost its signal.
+  async function socket(path, cookie, { reads = true, origin } = {}) {
+    const res = await browse("GET", path, { cookie, origin, headers: { Upgrade: "websocket" } });
+    if (!res.webSocket) throw new Error(`the socket was refused: ${res.status}`);
+    return new FakeSocket(res.webSocket, reads);
+  }
+
   // Starts a call. `fakes` replaces the default Twilio or xAI answers for this call only.
   async function call(fakes = {}, options = {}) {
     const c = expectCall(fakes);
@@ -98,6 +124,9 @@ export async function startWorker() {
     api,
     call,
     expectCall,
+    browse,
+    signIn,
+    socket,
     get dials() {
       return calls.reduce((n, c) => n + c.dials, 0);
     },
@@ -109,6 +138,31 @@ export async function startWorker() {
     listed: async (id) => (await api("GET", "/jobs?limit=100")).body.find((j) => j.id === id)?.status,
     stop: () => mf.dispose(),
   };
+}
+
+class FakeSocket {
+  messages = [];
+  packets = [];
+  closed = null;
+
+  constructor(ws, reads) {
+    this.ws = ws;
+    ws.addEventListener("message", (m) => {
+      if (typeof m.data === "string") return this.messages.push(JSON.parse(m.data));
+      this.packets.push(Buffer.from(m.data));
+      if (reads) ws.send("ack");
+    });
+    ws.addEventListener("close", (e) => (this.closed = e.code));
+    ws.accept();
+  }
+
+  events() {
+    return this.messages.filter((m) => m.type === "event").map((m) => m.event);
+  }
+
+  get audio() {
+    return this.messages.filter((m) => m.type === "hello" || m.type === "audio").map((m) => m.state ?? m.audio).at(-1);
+  }
 }
 
 class FakeCall {
@@ -139,6 +193,21 @@ class FakeCall {
     const signature = createHmac("sha1", SECRETS.TWILIO_AUTH_TOKEN).update(data).digest("base64");
     const res = await this.mf.dispatchFetch(url, { method: "POST", headers: { "x-twilio-signature": signature }, body: new URLSearchParams(params).toString() });
     return res.status;
+  }
+
+  // Twilio's copy of the audio. By default it presents what the TwiML told Twilio to send.
+  async openStream({ secret = this.twiml.match(/name="secret" value="([^"]+)"/)?.[1], callSid = this.sid } = {}) {
+    const res = await this.mf.dispatchFetch(`${ORIGIN}/twilio/stream/${this.id}`, { headers: { Upgrade: "websocket" } });
+    if (!res.webSocket) return { refused: res.status };
+    const stream = { ws: res.webSocket, closed: null };
+    stream.ws.addEventListener("close", (e) => (stream.closed = e.code));
+    stream.ws.accept();
+    stream.send = (msg) => stream.ws.send(JSON.stringify(msg));
+    stream.send({ event: "connected", protocol: "Call", version: "1.0.0" });
+    if (secret) stream.send({ event: "start", start: { callSid, tracks: ["inbound", "outbound"], customParameters: { secret }, mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 } } });
+    // `bytes` is mu-law audio that starts `at` ms into the stream.
+    stream.media = (track, at, bytes) => stream.send({ event: "media", media: { track, chunk: "1", timestamp: String(at), payload: Buffer.from(bytes).toString("base64") } });
+    return stream;
   }
 
   // The callee answers, and xAI tells the Worker that the SIP leg arrived.
@@ -242,6 +311,7 @@ async function network(req, calls, unexpected) {
     const c = calls.at(-1);
     const params = new URLSearchParams(await req.text());
     c.dials++;
+    c.twiml = params.get("Twiml");
     c.id = params.get("StatusCallback").split("/").pop();
     return answer(c, "dial", status(201, { sid: c.sid }));
   }

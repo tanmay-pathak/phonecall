@@ -1,9 +1,10 @@
 // The real Worker, plus what tests need: faster timers, and a way to seed storage and fire the alarm.
+import { env } from "cloudflare:workers";
 import worker, { CallJob as RealCallJob, Registry as RealRegistry } from "../src/index";
 import type { Job, JobStatus } from "../src/types";
 
 // Every timer runs this many times faster, so a 60 second timeout takes 3 seconds.
-const SPEED = 20;
+const SPEED = Number((env as unknown as { TEST_SPEED?: string }).TEST_SPEED ?? 20);
 const realSetTimeout = globalThis.setTimeout;
 const realAbortTimeout = AbortSignal.timeout;
 globalThis.setTimeout = ((fn: () => void, ms = 0) => realSetTimeout(fn, ms / SPEED)) as typeof setTimeout;
@@ -24,6 +25,18 @@ export class CallJob extends RealCallJob {
 
   async alarmAt() {
     return this.ctx.storage.getAlarm();
+  }
+
+  // Moves everything so far into the past, so a scripted call looks as long as a real one.
+  async age(ms: number) {
+    this.ctx.storage.sql.exec(`UPDATE events SET at = at - ?`, ms);
+    this.ctx.storage.sql.exec(`UPDATE questions SET asked_at = asked_at - ?, answered_at = answered_at - ?`, ms, ms);
+    const { job } = this;
+    if (!job) return;
+    job.createdAt -= ms;
+    if (job.answeredAt) job.answeredAt -= ms;
+    if (job.endedAt) job.endedAt -= ms;
+    await this.storeJob(job);
   }
 
   async restart() {
