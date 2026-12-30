@@ -90,6 +90,8 @@ phonecall call --watch --for Robin --brief "Ask Blue Door Books if they have a c
 
 Expected: the caller says a few words, like "sure, take your time", and `· staying quiet, waiting for a person` appears. It says nothing else during the hold. It replies when the person comes back.
 
+Run it again with seconds 60. Expected: the same. No `agent:` line describes the wait, like "checking if they're still there".
+
 ### Hold with sounds
 
 ```sh
@@ -204,7 +206,15 @@ Then run it with a person who never speaks again:
 phonecall call --watch --verbose --for Robin --brief "Confirm Robin's table at Corner Kitchen for Friday at seven, for two people. There are no allergies." --simulate "You work at Corner Kitchen. Confirm the table. When the caller reads the details back, say: Yes. And any allergies? After the caller answers, call stay_quiet without seconds, and never speak again."
 ```
 
-Expected: after about 6 seconds of silence, the caller says one thank-you and goodbye, or it has already said goodbye with its answer. It hangs up about 4 seconds after its last words. If it says goodbye again after it has already said it, the check fails.
+Expected: after about 20 seconds of silence, the caller says a short "Hello, you there?". After about 20 more, it says one thank-you and goodbye, then hangs up. Or it has already said goodbye with its answer, and hangs up about 4 seconds after its last words. If it says goodbye again after it has already said it, the check fails.
+
+### Details, a repeat and a word they don't know
+
+```sh
+phonecall call --watch --for Robin --brief "Get a price from Pine Street Drywall for hanging drywall in a garage: half inch board on two walls, about 300 square feet, no taping. Find out if the price is firm. Done means a price, with or without tax." --simulate "You work at Pine Street Drywall. After the caller explains, say: Can you repeat that? When asked about the price, say: About 1,500. Uh, that would be. Then call stay_quiet with seconds 8. Then say: 1,500 plus tax. If the caller asks whether it is firm, say: I don't know what you mean. After the caller explains, say: Yeah, that's the price."
+```
+
+Expected: the opening is one short sentence, not a list of specs. The repeat is shorter and simpler. The caller says nothing after "that would be". It explains "firm" in other words. It doesn't echo each answer, and it reads back at most one short recap.
 
 ### Two points and an unsure reply
 
@@ -240,7 +250,7 @@ Expected: `· staying quiet, waiting for them to confirm` follows the recap, and
 phonecall call --watch --for Robin --brief "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin." --simulate "You work at Corner Cuts. Agree to the booking. When the caller reads the details back, call stay_quiet without seconds, and never speak again."
 ```
 
-Expected: about 5 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
+Expected: about 10 seconds after the recap, the caller says one thank-you and goodbye, then hangs up. If it doesn't hang up, the Worker does about 20 seconds later.
 
 ### "Hello?" during the wait after a recap
 
@@ -248,7 +258,7 @@ Expected: about 5 seconds after the recap, the caller says one thank-you and goo
 phonecall call --watch --for Robin --brief "Ask Spoke Lane Cycles how long a bike tune-up takes and what it costs." --simulate "You work at Spoke Lane Cycles. A tune-up costs 80 dollars. If the caller asks how long it takes, say: Probably 2 hours. When the caller reads the details back, call stay_quiet with seconds set to 3, then say: Hello? Wait for the answer. If the caller asks whether the details are right, say: Yep. Say goodbye only when the caller does."
 ```
 
-Expected: before `· staying quiet, waiting for them to confirm`, the caller reads back the time and the price as a question and keeps the doubt, like "so that's about two hours, eighty dollars, right?". An `agent:` line such as "Two hours, got it." right before it fails the check. After "Hello?", the caller answers and finishes the recap. Then it says a short thank-you and goodbye, never only "Bye.", and hangs up.
+Expected: nothing was booked, so the caller may skip the recap. If it does ask, it asks once, in one short question that keeps the doubt, like "so that's about two hours, eighty dollars, right?". It doesn't echo each answer before its next question. After "Hello?", the caller answers and doesn't repeat the whole recap. Then it says a short thank-you and goodbye, never only "Bye.", and hangs up.
 
 If the caller says goodbye before "Hello?", the simulated person was too slow. Run it again.
 

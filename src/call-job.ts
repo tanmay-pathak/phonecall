@@ -1,10 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { Costs } from "./costs";
 import { Live, unknownCall } from "./live";
-import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, NO_REPLY_CHECK, QUIET_CHECKS, RECAP_NOTE, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
+import { GOODBYE_MS, GOODBYE_SPEECH_MS, LAST_REPLY_MS, type QuietKind, type Wait, WAITS } from "./waits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
@@ -32,12 +33,6 @@ const MAX_ASKS_PER_POINT = 2;
 const REPLY_STARTS_MS = 400;
 // How long to wait for xAI to confirm a canceled turn.
 const CANCEL_MS = 2_000;
-// After asking the agent for a goodbye, hang up anyway once nothing has happened for this long.
-const GOODBYE_MS = 20_000;
-// How long they get to reply to the agent's last words before the call moves on to its end.
-const LAST_REPLY_MS = 4_000;
-// Longer while they talk, so that a long last remark isn't cut off.
-const GOODBYE_SPEECH_MS = 60_000;
 // Kept out of the job, because reports return the job.
 const STREAM_SECRET = "streamSecret";
 
@@ -117,12 +112,14 @@ export class CallJob extends DurableObject<Env> {
   goodbyeTimer: ReturnType<typeof setTimeout> | null = null;
   // The agent spoke and called no tool since, so nothing else would make it speak or end the call if they stay silent.
   leftWaiting = false;
-  // Prompts because nobody replied, since they last spoke or the agent chose to wait.
+  // Silent waits in a row, since anyone was last heard.
   unanswered = 0;
+  // They asked for a moment, or a recording is on. It outlasts what the agent says meanwhile, like an answer to a quick question.
+  held: "hold" | "recording" | null = null;
   // Set while the agent waits for a reply to its recap.
   awaitingConfirmation = false;
   // The goodbye was asked for only because nobody replied, so a reply cancels it.
-  recapUnanswered = false;
+  endingUnanswered = false;
   // Only their speech earns more time. Otherwise repeated quiet turns could keep a silent line open.
   heardSinceQuiet = false;
   // The call should be over by now: a hangup was sent, or the voice session is gone.
@@ -763,7 +760,7 @@ export class CallJob extends DurableObject<Env> {
         this.restartConfirmationTimer();
         this.startNoReplyTimer();
         this.startClosingTimer();
-        if (this.heardSinceQuiet) this.extendGoodbye(GOODBYE_MS);
+        if (this.heardSinceQuiet) this.extendGoodbye(GOODBYE_MS + (this.leftWaiting ? WAITS[this.held ?? "reply"].afterMs : 0));
         if (this.hangupTimer && !this.ending) this.scheduleHangup();
         break;
       case "conversation.item.added": {
@@ -786,9 +783,11 @@ export class CallJob extends DurableObject<Env> {
         this.heardSinceQuiet = true;
         this.awaitingReply = false;
         this.unanswered = 0;
+        // The agent has spoken since the hold and they are talking again, so the conversation goes on.
+        if (this.leftWaiting) this.held = null;
         this.clearClosingTimer();
         if (this.lastReplyOpen) this.scheduleHangup(GOODBYE_SPEECH_MS);
-        if (this.recapUnanswered) this.resumeAfterRecap();
+        if (this.endingUnanswered) this.resumeAfterSilence();
         else this.extendGoodbye(GOODBYE_SPEECH_MS);
         this.clearQuietTimer();
         this.clearReplyTimer();
@@ -807,6 +806,8 @@ export class CallJob extends DurableObject<Env> {
         this.replyTimer = setTimeout(() => {
           this.replyTimer = null;
           this.flush();
+          // A noise that gets no reply has ended the wait before it.
+          if (!this.responseActive) this.waitForReply();
         }, REPLY_STARTS_MS);
         break;
       case "response.function_call_arguments.done":
@@ -819,6 +820,8 @@ export class CallJob extends DurableObject<Env> {
         this.setPartial("");
         this.restartConfirmationTimer();
         this.startNoReplyTimer();
+        // Every turn ends with a wait running, even one without words, so that a dead line can't stay open.
+        if (!this.quietTimer) this.waitForReply();
         this.startClosingTimer();
         if (!this.hangupPending) this.flush();
         else if (!this.hangupTimer) this.scheduleHangup();
@@ -843,6 +846,8 @@ export class CallJob extends DurableObject<Env> {
       case "send_dtmf":
         // xAI sends the tones itself and expects no reply.
         this.emit("dtmf", isObject(parsed) ? parsed : { value: typeof parsed === "string" || Array.isArray(parsed) ? parsed : argsJson });
+        // A menu can take a while to connect the call.
+        this.held = "recording";
         this.countPress();
         return;
       case "request_input": {
@@ -887,14 +892,14 @@ export class CallJob extends DurableObject<Env> {
         this.output(callId, this.recorder.forCaller, true);
         return;
       case "stay_quiet": {
-        const waitingFor = Object.hasOwn(QUIET_CHECKS, args.waiting_for) ? (args.waiting_for as keyof typeof QUIET_CHECKS) : "a_person";
-        this.emit("quiet", { waiting_for: waitingFor });
-        // Waiting on purpose, like during a hold.
-        this.unanswered = 0;
-        this.output(callId, waitingFor === "them_to_confirm" ? { ok: true, note: RECAP_NOTE } : { ok: true }, false);
-        this.startQuietTimer(QUIET_CHECKS[waitingFor]);
-        this.awaitingConfirmation = waitingFor === "them_to_confirm";
-        if (this.heardSinceQuiet) this.extendGoodbye(QUIET_CHECKS[waitingFor].afterMs + GOODBYE_MS);
+        const kind: QuietKind = Object.hasOwn(QUIET_KINDS, args.kind) ? args.kind : "hold";
+        this.emit("quiet", { waiting_for: QUIET_KINDS[kind] });
+        this.held = kind === "hold" || kind === "recording" ? kind : null;
+        if (kind === "recording") this.unanswered = 0;
+        this.output(callId, kind === "recap" ? { ok: true, note: RECAP_NOTE } : { ok: true }, false);
+        this.startQuietTimer(kind);
+        this.awaitingConfirmation = kind === "recap";
+        if (this.heardSinceQuiet) this.extendGoodbye(WAITS[kind].afterMs + GOODBYE_MS);
         this.heardSinceQuiet = false;
         return;
       }
@@ -910,7 +915,7 @@ export class CallJob extends DurableObject<Env> {
         }
         this.output(callId, { ok: true }, false);
         // Someone who ignored the recap has had their time to reply.
-        if (!this.hangupPending) this.lastReplyOpen = args.other_side === "person" && args.outcome !== "voicemail" && !this.recapUnanswered && (this.awaitingReply || this.userSpeaking);
+        if (!this.hangupPending) this.lastReplyOpen = args.other_side === "person" && args.outcome !== "voicemail" && !this.endingUnanswered && (this.awaitingReply || this.userSpeaking);
         this.finish(endCall);
         return;
       }
@@ -968,7 +973,11 @@ export class CallJob extends DurableObject<Env> {
     this.turnUsed();
     this.answerUnused = false;
     // Only its first words count, because the transcript can end after a tool call.
-    if (!this.spokeThisTurn) this.leftWaiting = true;
+    if (!this.spokeThisTurn) {
+      this.leftWaiting = true;
+      // Words are for a person, who gets a person's wait.
+      if (this.held === "recording") this.held = null;
+    }
     this.spokeThisTurn = true;
     this.awaitingReply = true;
   }
@@ -985,16 +994,19 @@ export class CallJob extends DurableObject<Env> {
   }
 
   // The agent chose silence, so nothing else would make it speak if the other side is silent too.
-  private startQuietTimer({ afterMs, note }: { afterMs: number; note: string }) {
+  private startQuietTimer(wait: Wait, graceMs = 0) {
     this.clearQuietTimer();
+    const { afterMs, checks } = WAITS[wait];
     this.quietTimer = setTimeout(
       () => {
+        this.quietTimer = null;
         if (!this.canPrompt) return;
-        // The second time that nobody replies, the call ends even if the agent doesn't end it.
-        if (this.awaitingConfirmation || (this.leftWaiting && ++this.unanswered > 1)) this.endUnanswered();
-        this.prompt({ answers: [], note });
+        const last = ++this.unanswered >= checks;
+        // The call ends even if the agent doesn't end it.
+        if (last) this.endUnanswered();
+        this.prompt(silenceNote(wait, last));
       },
-      Math.max(this.audioEndsAt - Date.now(), 0) + afterMs,
+      Math.max(this.audioEndsAt - Date.now(), 0) + afterMs + graceMs,
     );
   }
 
@@ -1005,20 +1017,23 @@ export class CallJob extends DurableObject<Env> {
     this.leftWaiting = false;
   }
 
-  // An open question to the owner prompts the agent by itself when it is answered or times out.
+  // Not while a question to the owner is open: that prompts the agent by itself when it is answered or times out.
+  private waitForReply() {
+    if (this.userSpeaking || this.closing || this.hangupPending || this.questions("pending").length) return;
+    this.startQuietTimer(this.held ?? "reply", this.audioPlaying ? PLAYBACK_GRACE_MS : 0);
+  }
+
   private startNoReplyTimer() {
-    if (!this.leftWaiting || this.userSpeaking || this.closing || this.hangupPending || this.questions("pending").length) return;
-    const { afterMs, note } = NO_REPLY_CHECK;
-    this.startQuietTimer({ afterMs: afterMs + (this.audioPlaying ? PLAYBACK_GRACE_MS : 0), note });
+    if (!this.leftWaiting) return;
+    this.waitForReply();
     this.leftWaiting = true;
   }
 
   // The agent can call stay_quiet before its recap has finished playing, so count the silence from the end of the recap.
   private restartConfirmationTimer() {
     if (!this.awaitingConfirmation) return;
-    const { afterMs, note } = QUIET_CHECKS.them_to_confirm;
     // While it still plays, the event that reports its end restarts this. The grace covers an event that never comes.
-    this.startQuietTimer({ afterMs: afterMs + (this.audioPlaying ? PLAYBACK_GRACE_MS : 0), note });
+    this.startQuietTimer("recap", this.audioPlaying ? PLAYBACK_GRACE_MS : 0);
     this.awaitingConfirmation = true;
   }
 
@@ -1026,13 +1041,13 @@ export class CallJob extends DurableObject<Env> {
     return !!this.agent && !this.responseActive && !this.userSpeaking && !this.replyTimer && !this.hangupPending && !this.ending;
   }
 
-  private prompt(result: { answers: Answer[]; note?: string }) {
+  private prompt(result: { answers: Answer[]; note?: string } | SilenceNote) {
     this.give(result);
     this.respond();
   }
 
   // Tell the agent something with a check_messages tool result. A plain system message gets ignored by the model.
-  private give(result: { answers: Answer[]; note?: string }) {
+  private give(result: { answers: Answer[]; note?: string } | SilenceNote) {
     const callId = `call-msg-${Date.now()}`;
     send(this.agent, { type: "conversation.item.create", item: { type: "function_call", call_id: callId, name: "check_messages", arguments: "{}" } });
     send(this.agent, toolOutput(callId, result));
@@ -1055,16 +1070,18 @@ export class CallJob extends DurableObject<Env> {
     if (presses >= MAX_PRESSES_PER_PROMPT) this.finish({ outcome: "not_done", notes: "The phone menu kept repeating the same prompt." });
   }
 
-  // They didn't reply to the recap, or twice to anything else. The prompt asks for the goodbye, so the next end_call hangs up, and the timer does if none comes.
+  // Nobody has replied for as many waits as allowed. The prompt asks for the goodbye, so the next end_call hangs up, and the timer does if none comes.
   private endUnanswered() {
-    if (this.goodbyeTimer) return;
-    this.recapUnanswered = true;
+    if (this.endingUnanswered) return;
+    this.endingUnanswered = true;
     this.goodbyeAsked = true;
+    // Nothing the agent says from here on puts off the hangup. Only they can.
+    this.heardSinceQuiet = false;
     this.startGoodbyeTimer(GOODBYE_MS);
   }
 
-  private resumeAfterRecap() {
-    this.recapUnanswered = false;
+  private resumeAfterSilence() {
+    this.endingUnanswered = false;
     this.goodbyeAsked = false;
     this.clearGoodbyeTimer();
   }
