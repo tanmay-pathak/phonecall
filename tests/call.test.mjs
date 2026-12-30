@@ -329,6 +329,46 @@ test("a healthy call is left alone by the alarm", async () => {
   assert.deepEqual([(await c.watch()).status, c.phoneHangups, c.xaiHangups], ["connected", [], 0]);
 });
 
+test("a callee who picks up while the call is being canceled is hung up", async () => {
+  const c = await w.call({
+    phoneHangup: async (c) => {
+      if (c.phoneHangups.length === 1) await c.twilio("in-progress");
+      return status(200)();
+    },
+  });
+  await c.twilio("ringing");
+  await w.mcp("phonecall_hangup", { job_id: c.id });
+  assert.deepEqual(c.phoneHangups, ["canceled", "completed"]);
+});
+
+test("a call answered after its dial request failed is hung up, even if Twilio had reported it before", async () => {
+  const c = await w.call({
+    dial: async (c) => {
+      await c.twilio("initiated");
+      return status(500)();
+    },
+    phoneHangup: (c) => status(c.phoneHangups.length === 1 ? 500 : 200)(),
+  });
+  await c.done();
+  await c.twilio("in-progress");
+  assert.deepEqual(c.phoneHangups, ["canceled", "completed"]);
+});
+
+test("a voice session that closes before the hangup request returns isn't reported as lost", async () => {
+  const c = await w.call({
+    xaiHangup: async (c) => {
+      c.ws.close(1000);
+      await until("the close", async () => (await c.events()).some((e) => e.data.status === "voice_session_closed"));
+      await c.stub.fireAlarm();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return status(200)();
+    },
+  });
+  await c.connect();
+  await w.mcp("phonecall_hangup", { job_id: c.id });
+  assert.deepEqual(await c.errors(), []);
+});
+
 test("a second webhook for the same call doesn't join it twice", async () => {
   const c = await w.call();
   await c.connect();

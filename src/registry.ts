@@ -23,7 +23,8 @@ export class Registry extends DurableObject<Env> {
   }
 
   update(id: string, fields: { status?: JobStatus; attached?: boolean }) {
-    if (fields.status) this.ctx.storage.sql.exec(`UPDATE jobs SET status = ? WHERE id = ?`, fields.status, id);
+    // Updates can arrive out of order, and done is final.
+    if (fields.status) this.ctx.storage.sql.exec(`UPDATE jobs SET status = ? WHERE id = ? AND status != 'done'`, fields.status, id);
     if (fields.attached) this.ctx.storage.sql.exec(`UPDATE jobs SET attached = 1 WHERE id = ?`, id);
   }
 

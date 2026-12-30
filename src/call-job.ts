@@ -58,6 +58,7 @@ export class CallJob extends DurableObject<Env> {
   // The call should be over by now: a hangup was sent, or the voice session is gone.
   ending = false;
   joining = false;
+  simJoining = false;
   openerTimer: ReturnType<typeof setTimeout> | null = null;
   queue: Answer[] = [];
   waiters = new Set<() => void>();
@@ -195,8 +196,8 @@ export class CallJob extends DurableObject<Env> {
     if (!this.job) return;
     const s = p.CallStatus;
     if (this.over) {
-      // Twilio placed the call even though the dial request failed. Nobody is there to talk.
-      if (!this.job.twilioCallSid && !TERMINAL.has(s)) await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
+      // Twilio can place a call even when the dial request fails.
+      if (!TERMINAL.has(this.job.twilioStatus ?? "") && !TERMINAL.has(s)) await this.hangUpPhone(p.CallSid, s === "in-progress" ? "completed" : "canceled");
       return;
     }
     this.job.twilioCallSid ??= p.CallSid;
@@ -206,7 +207,7 @@ export class CallJob extends DurableObject<Env> {
       this.job.answeredAt ??= Date.now();
       this.setStatus("connected");
       if (this.job.phoneEnded) {
-        // They picked up while we were canceling, and a cancel doesn't end an answered call.
+        // A Twilio cancel doesn't end an answered call.
         this.job.phoneEnded = false;
         await this.endPhoneLeg();
       }
@@ -221,11 +222,12 @@ export class CallJob extends DurableObject<Env> {
 
   async attach(callId: string, role: "agent" | "sim", sipHeaders: string[]): Promise<{ ok: true } | { error: string }> {
     if (!this.job || this.over) return { error: "no live job" };
-    if (role === "agent" ? this.agent || this.joining : this.sim) return { error: "already attached" };
+    if (role === "agent" ? this.agent || this.joining : this.sim || this.simJoining) return { error: "already attached" };
     this.emit("debug", { sip_leg: role, sip_headers: sipHeaders });
     if (role === "agent") this.job.xaiCallId = callId;
     else this.job.simCallId = callId;
     if (role === "agent") this.joining = true;
+    else this.simJoining = true;
     let ws: WebSocket;
     try {
       await this.save();
@@ -237,6 +239,7 @@ export class CallJob extends DurableObject<Env> {
       return { error: "xai connect failed" };
     } finally {
       if (role === "agent") this.joining = false;
+      else this.simJoining = false;
     }
     ws.accept();
     if (this.over) {
@@ -525,13 +528,12 @@ export class CallJob extends DurableObject<Env> {
   private async endCall() {
     const job = this.job;
     if (!job || this.over) return;
+    this.ending = true;
     if (job.xaiCallId && (await this.hangUpVoice(job.xaiCallId))) {
       // This normally ends the phone leg too. The alarm checks that it did.
-      this.ending = true;
       if (!this.over) await this.ctx.storage.setAlarm(Date.now() + HANGUP_CHECK_MS);
       return;
     }
-    this.ending = true;
     await this.endPhoneLeg();
   }
 
@@ -550,12 +552,15 @@ export class CallJob extends DurableObject<Env> {
     return false;
   }
 
-  private async endPhoneLeg() {
+  private async endPhoneLeg(): Promise<void> {
     const job = this.job;
     if (!job?.twilioCallSid || job.phoneEnded || this.over) return;
-    const ended = await this.hangUpPhone(job.twilioCallSid, job.answeredAt || job.xaiCallId ? "completed" : "canceled");
+    const status = job.answeredAt || job.xaiCallId ? "completed" : "canceled";
+    const ended = await this.hangUpPhone(job.twilioCallSid, status);
     if (this.over) return;
-    job.phoneEnded = ended;
+    // They picked up while we were canceling.
+    if (ended && status === "canceled" && (job.answeredAt || job.xaiCallId)) return this.endPhoneLeg();
+    job.phoneEnded ||= ended;
     await this.save();
     // Retry a failed hangup, or finish the call if Twilio's final callback doesn't come.
     await this.ctx.storage.setAlarm(Date.now() + HANGUP_CHECK_MS);

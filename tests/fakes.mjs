@@ -101,7 +101,6 @@ export async function startWorker() {
   };
 }
 
-// One phone call as Twilio and xAI see it.
 class FakeCall {
   constructor({ mf, api, jobs, n, fakes }) {
     Object.assign(this, { mf, api, jobs, fakes });
@@ -145,7 +144,6 @@ class FakeCall {
     await until("the voice session to be set up", () => this.sent.some((m) => m.type === "session.update"));
   }
 
-  // An event from Grok to the Worker.
   voice(event) {
     this.ws.send(JSON.stringify(event));
   }
@@ -159,7 +157,6 @@ class FakeCall {
     this.voice({ type: "response.function_call_arguments.done", name, call_id: `tool-${randomUUID()}`, arguments: args });
   }
 
-  // Answers the Worker has handed to Grok.
   answersGiven() {
     return this.sent.filter((m) => m.item?.type === "function_call_output").flatMap((m) => JSON.parse(m.item.output).answers ?? []);
   }
@@ -192,7 +189,7 @@ class FakeCall {
 async function network(req, calls, unexpected) {
   const url = new URL(req.url);
   const path = url.pathname;
-  const answer = (c, name, fallback) => (c.fakes[name] ?? fallback)();
+  const answer = (c, name, fallback) => (c.fakes[name] ?? fallback)(c);
   const bySid = calls.find((c) => path.endsWith(`/Calls/${c.sid}.json`));
 
   if (url.hostname === "api.twilio.com" && path.endsWith("/Calls.json")) {
