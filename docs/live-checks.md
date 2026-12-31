@@ -35,7 +35,7 @@ Expected:
 - For `table.json`, every limit is there word for word.
 - "What it's about" starts with a verb, never with "I'd like to" or "They want to".
 - No unknown asks for something that you sent, and no shared detail only repeats what the call is about.
-- It usually takes 1 to 3 seconds and never over 10, and there is no warning about preparing the brief.
+- It usually takes 1 to 3 seconds and never over 8, and there is no warning about preparing the brief.
 
 ## Simulated calls
 

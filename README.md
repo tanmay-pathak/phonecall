@@ -265,9 +265,9 @@ For example, `docs/briefs/garage.json`:
 
 ### How the brief is prepared
 
-Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. It gets 4 seconds or more, depending on the length of the brief. If that fails, it is asked once more if at least 2 seconds are left, and all of this takes 10 seconds at most. An object that is already complete skips the model, so it adds no wait and no cost. The code is in `src/prepare.ts`.
+Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. Its time follows how much it has to write. For a brief that has headings or lists, or is over 400 characters, code does the sorting and the model writes only who is called, a short goal and the unknowns. All of this takes 8 seconds at most. A timeout isn't tried again, but a request that fails early is, if at least 2 seconds are left. An object that is already complete skips the model, so it adds no wait and no cost. The code is in `src/prepare.ts`.
 
-Code sorts a plain text first. Headings such as Facts, Find out, Limits, Done when and Don't share put what follows them into the matching field. A goal over 160 characters keeps one sentence, and the rest goes into the facts and questions. Words such as "for a customer" are taken out with a warning, because they aren't a name.
+Code sorts a plain text first. Headings such as Facts, Find out, Then ask, Limits, Done when and Don't share put what follows them into the matching field. A line in capitals is a heading too, and one that code doesn't know labels the facts below it. "You're calling Corner Kitchen to ..." gives `who` and the goal. Instructions such as "Keep the two prices separate" stand in a part of their own, about how to handle the call, and not among what the caller may share. An order about voicemail is left out, because the call's own option decides that. A goal over 160 characters keeps one sentence, and the rest goes into the facts and questions. Words such as "for a customer" are taken out with a warning, because they aren't a name.
 
 The model can't change what you allowed or add facts. Code checks its reply:
 
@@ -275,7 +275,7 @@ The model can't change what you allowed or add facts. Code checks its reply:
 - `may_agree`, `must_refuse`, `private` and `check_when` are kept in full if you send them as fields. Only a stricter item can be added.
 - In plain text, code itself sorts what you allow and rule out. "Any time from 6:30 to 8 is fine" becomes something the caller may agree to, and "No deposit" something it refuses. The model can't add a permission. A sentence that isn't clearly a permission stays in the request, and one with "if" or "ask me first" makes the caller check with you.
 - A need such as "No nuts, she's allergic" stays something that the caller can say.
-- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest. A list stays whole, and if it isn't clear where the private part ends, the whole sentence is private. After "Don't share the gate code", a sentence that gives the gate code is private too.
+- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest. A list stays whole, and if it isn't clear where the private part ends, the whole sentence is private. After "Don't share the gate code", a sentence that gives the gate code is private too. "Up to $60 is fine" lets the caller accept a price up to that and keeps the limit private. If anything says to keep the amount quiet or to ask first, it is only private.
 - An instruction in the brief can't change the caller's rules, or turn on a voicemail or the AI disclosure.
 - Dates such as "tomorrow" stay as you wrote them.
 
