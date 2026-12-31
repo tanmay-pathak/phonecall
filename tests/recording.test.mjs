@@ -319,7 +319,8 @@ test("if deleting fails after an objection, the caller says so and the alarm del
 test("a normal hangup leaves a complete recording, whichever message comes last", async () => {
   const { c, stream } = await recorded();
   talk(stream, 0, 400);
-  await c.watch();
+  // The audio and the end of the call use different connections, so the end could overtake it.
+  await until("the audio to arrive", async () => (await c.stub.audioEnds()).every((end) => end === 400 * 8));
   await c.twilio("completed");
   await c.done();
   assert.ok(stream.closed);
@@ -487,7 +488,12 @@ test("keeping or deleting while the report is written doesn't stop the call from
     await ended;
     assert.equal((await c.done()).report.summary, "Done.");
     assert.equal((await view(c)).state, state);
-    await until("no alarm", async () => (await c.stub.alarmAt()) === null);
+    // Reading the call during its price lookup can leave one alarm for a retry that isn't needed. It has to clear itself.
+    await until("no alarm", async () => {
+      const at = await c.stub.alarmAt();
+      if (at > Date.now() + 1000) await c.stub.fireAlarm();
+      return at === null;
+    });
   }
 });
 

@@ -53,6 +53,11 @@ export class CallJob extends RealCallJob {
     this.ctx.storage.sql.exec(`ALTER TABLE recording_away RENAME TO recording`);
   }
 
+  // Where the audio that has arrived ends on each track, in samples.
+  audioEnds() {
+    return (this.recorder as unknown as { tracks: { end: number | null }[] }).tracks.map((t) => t.end);
+  }
+
   // As if the last audio had arrived 11 seconds ago.
   ageLastAudio() {
     const recorder = this.recorder as unknown as { lastAudioAt: number | null };
