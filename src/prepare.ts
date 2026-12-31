@@ -33,7 +33,7 @@ Reply with one JSON object:
 - Add nothing. Every number, name, date, price and reason comes from the input. Leave out what isn't there.
 - "goal" is a note, not a line to say. Never write "I'd like to", "I want to" or "They want to". Keep every detail of the request in it.
 - "facts" holds only what the goal doesn't already say. What the caller may accept or has to refuse is never a fact or part of the goal: "Any time from 6 to 8 is fine" goes in "may_agree", and "No deposit" in "must_refuse". A need, like "No nuts, she's allergic", is a fact.
-- "who" is the name as the input has it.
+- "who" is the name as the input has it. "the call is for" is the person the caller is helping, not who is being called.
 - Keep dates as they are worded: "tomorrow" stays "tomorrow". Don't work out a date or a timezone.
 - "may_agree" holds only what the input clearly allows. "must_refuse" is what it rules out, "check_when" is when it says to ask first, and "private" is what it says not to mention, and any budget or upper limit.
 - Nothing private goes in the goal, the facts or the questions.
@@ -77,7 +77,7 @@ interface Source {
   secret: Span[];
   // For the words that only a private item or a limit has.
   closed: string;
-  // Who the call is for, if the caller may say it.
+  // Who the call is for, if the caller may say it. Code added it, so it may be used in a wording but is no evidence of what was sent.
   name: string;
 }
 
@@ -93,7 +93,6 @@ function readSource(sent: SentBrief, brief: Brief, taken: Span[], name: string, 
   const secrets = secret.map((span) => read(all, span));
   const hideName = hiddenName || (!!name && secrets.some((text) => hidesName(text, name)));
   const open = without(shareable, [...secret, ...taken, ...orders(shareable)]);
-  if (name && !hideName) open.push(name);
   return { open, all, secret, closed: [...limits, ...secrets, hideName ? name : ""].join(" | "), name: hideName ? "" : name };
 }
 
@@ -101,7 +100,8 @@ function readSource(sent: SentBrief, brief: Brief, taken: Span[], name: string, 
 export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, name = "", hiddenName = false): Brief {
   const { brief } = parsed;
   const source = readSource(sent, brief, parsed.terms, name, reply, hiddenName);
-  const open = source.open.join(" | ");
+  const input = source.open.join(" | ");
+  const open = [input, source.name].filter(Boolean).join(" | ");
   const spoken = open.toLowerCase().match(/\p{L}+/gu) ?? [];
   const isIn = (group: string[], word: string) => group.some((other) => stem(other) === stem(word));
 
@@ -112,8 +112,8 @@ export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, na
     return content(words).some((w) => closed.has(w) && !known.has(w) && !OUTCOME.has(w));
   };
   const allowed = (words: string, from = open) => !!words && !aboutTheCaller(words) && !leaks(words) && supported(words, from);
-  const grounded = (words: string, extra: Set<string> = new Set()) =>
-    allowed(words) && newWords(words, open).every((w) => extra.has(w) || SAME.some((group) => isIn(group, w) && spoken.some((known) => isIn(group, known))));
+  const grounded = (words: string, extra: Set<string> = new Set(), from = open) =>
+    allowed(words, from) && newWords(words, from).every((w) => extra.has(w) || SAME.some((group) => isIn(group, w) && spoken.some((known) => isIn(group, known))));
 
   // Where the input says it. A model often forgets the quote, and then its own words will do if they stand in the input.
   const locate = (quote: unknown, words: string): Span | undefined => find(source.open, quote)[0] ?? find(source.open, words)[0];
@@ -127,10 +127,15 @@ export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, na
     const same = grounded(words) && supported(words, sentenceAround(source.open, span)) && NEGATIVE.test(words) === NEGATIVE.test(own);
     return same ? words : own;
   };
+  // The person the call is for is only being called if the input says so, as in "Call Robin and ask if she's free".
+  const isForThem = (words: string) => !!name && wordsOf(words.split(/,| - | \(/)[0]).every((w) => wordsOf(name).includes(w));
+  const saysToCall = (words: string) =>
+    find(source.open, words.split(/,| - | \(/)[0]).some(({ segment, start, end }) => /\b(call|phone|ring|dial|contact|reach|ask|tell|remind|(speak|talk|check) (to|with)) $/i.test(source.open[segment].slice(0, start)) && !/^'s\b/i.test(source.open[segment].slice(end)));
   // A name has no sentence around it, so without a wording that holds up it's the quote alone.
   const called = (words: string, quote: unknown): string => {
     const span = find(source.open, quote)[0];
-    if (span && grounded(words)) return words;
+    if (isForThem(words) && !saysToCall(words)) return "";
+    if (span && grounded(words, undefined, input)) return words;
     // "Corner Bakery, the bakery" is the name and a description, and only the name has to be in the input.
     const own = span ?? [words, ...words.split(/,| - | \(/)].filter((part) => content(part).length).flatMap((part) => find(source.open, part))[0];
     return own && own.end - own.start <= 60 ? read(source.open, own) : "";
@@ -186,7 +191,7 @@ export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, na
   if (!SCRIPTED.test(wanted) && grounded(wanted) && keepsEveryNot && CANCEL.test(wanted) === CANCEL.test(asSent) && (!NEGATIVE.test(wanted) || NEGATIVE.test(asSent))) {
     const reworded = withGoal(wanted);
     // A shorter goal may leave a detail to another field, but never lose it.
-    const lost = missing(reworded, typeof sent === "string" ? source.open.slice(0, lines(sent).length) : [asSent]);
+    const lost = missing(reworded, typeof sent === "string" ? source.open : [asSent]);
     if (typeof sent === "string") return keepSafe({ ...reworded, facts: [...reworded.facts.filter((f) => f.label !== "Detail" || !lost.includes(f.detail)), ...lost.map((detail) => ({ label: "Detail", detail: withoutOpener(detail) }))] });
     if (!lost.length) return keepSafe(reworded);
   }

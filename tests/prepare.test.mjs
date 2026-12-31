@@ -83,6 +83,18 @@ const CAR_REPLY = {
   unknowns: ["callback number"],
   ...NO_LIMITS,
 };
+// Its "who" is the person the call is for, whom the input doesn't name.
+const FOR_ROBIN_REPLY = { clear: true, who: { text: "Robin", quote: "" }, goal: "Book a table for two, Saturday at 7", done: null, facts: [], questions: [], unknowns: ["restaurant name", "party name for reservation", "phone number"], ...NO_LIMITS };
+const CAR_READY_REPLY = {
+  clear: true,
+  who: { text: "Corner Garage", quote: "" },
+  goal: "Ask if the car is ready",
+  done: "They confirm whether the car is ready or give an update",
+  facts: [],
+  questions: [{ text: "Is the car ready?", quote: "" }],
+  unknowns: ["caller's name", "car details"],
+  ...NO_LIMITS,
+};
 const STIFF = { who: "The host at a restaurant", goal: "I'd like to book a table for two on Saturday at seven in the evening." };
 const STIFF_REPLY = {
   clear: true,
@@ -409,6 +421,30 @@ test("who is called is kept when the model leaves out the quote", () => {
   assert.equal(car.who, "Corner Garage");
   assert.doesNotMatch(JSON.stringify(car), /human|rules|voicemail/);
   assert.equal(prepared(CAR, { ...CAR_REPLY, who: { text: "Hill Garage", quote: "" } }).who, "");
+});
+
+test("the person the call is for isn't taken for who is being called", () => {
+  const b = prepared(ONE_LINE, FOR_ROBIN_REPLY, "Robin");
+  assert.deepEqual([b.who, b.goal, b.unknowns], ["", FOR_ROBIN_REPLY.goal, ["restaurant name", "phone number"]]);
+  assert.doesNotMatch(briefText(b), /calling|Robin/);
+  const who = (sent, text, quote = "", name = "Robin") => prepared(sent, { goal: "", who: { text, quote } }, name).who;
+  for (const quote of ["Robin", "a table for two", ONE_LINE]) assert.equal(who(ONE_LINE, "Robin", quote), "", quote);
+  for (const sent of ["Move Robin's cleaning to Thursday", "Book a table for Robin on Friday", "Call Robin's dentist about Thursday"]) assert.equal(who(sent, "Robin"), "", sent);
+  assert.equal(who("Call Robin and ask if she's free", "Robin"), "Robin");
+  assert.equal(who("Call Robin and ask if she's free", "Robin", "Call Robin"), "Robin");
+  assert.equal(prepared({ who: "Robin", goal: "Ask if she's free." }, {}, "Robin").who, "Robin");
+});
+
+test("the name that code adds is no evidence for a fact or a question", () => {
+  const b = prepared(ONE_LINE, { ...FOR_ROBIN_REPLY, facts: [{ label: "Name", detail: "Robin", quote: "Robin" }], questions: [{ text: "Robin", quote: "" }] }, "Robin");
+  assert.deepEqual([b.facts, b.questions], [[], []]);
+});
+
+test("the caller's own name isn't an unknown when it's given, but another name is", () => {
+  const b = prepared(CAR, CAR_READY_REPLY, "Robin");
+  assert.deepEqual([b.who, b.unknowns], ["Corner Garage", ["car details"]]);
+  assert.ok(prepared(CAR, CAR_READY_REPLY).unknowns.includes("caller's name"), "nobody gave a name");
+  assert.deepEqual(prepared(CAKE, { ...CAKE_REPLY, unknowns: ["name on cake"] }, "Robin").unknowns, ["name on cake"]);
 });
 
 test("a name in the input always survives where the caller can share it, unless it's private", () => {

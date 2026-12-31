@@ -266,7 +266,7 @@ const AROUND = "a an the of for to is it on in under your their what which exact
 
 // The questions that nearly every call brings up: how they are worded, and whether the input answers them.
 const COMMON: { about: RegExp; words: string[]; answered: (source: string, name: string) => boolean }[] = [
-  { about: /\bnames?\b/, words: ["name", "names", "contact", "person", "book", "who"], answered: (source, name) => !!name || NAMED.test(source) },
+  { about: /\bnames?\b/, words: ["name", "names", "contact", "person", "party", "caller", "book", "who"], answered: (source, name) => !!name || NAMED.test(source) },
   { about: /\b(last|full) name\b/, words: ["name", "last", "full", "first", "and"], answered: (_, name) => name.includes(" ") },
   { about: /\btimes?\b/, words: ["time", "times", "arrival", "start"], answered: (source) => AT_A_TIME.test(source) },
   { about: /\b(day|date)\b/, words: ["day", "date"], answered: (source) => [...exactTokens(source)].filter((t) => ONE_DAY.test(t)).length === 1 },
