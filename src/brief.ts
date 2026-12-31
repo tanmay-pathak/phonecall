@@ -1,7 +1,7 @@
 // What the caller is told about a call. The HTTP API, the MCP tool and the CLI all use this one definition.
 // No Worker imports, so web/ can use the types.
 
-import { aboutTheCaller, clauses, hidden, isObject, lines, read, type Span, without } from "./evidence.ts";
+import { hidden, isObject, lines, orders, read, type Span, without } from "./evidence.ts";
 
 export interface Brief {
   // Empty if nothing said it.
@@ -147,8 +147,7 @@ export function parseBrief(input: unknown): ParsedBrief | { problems: string[] }
 
 // The text itself, apart from what it says to keep quiet and any order about what the caller is.
 export function plainGoal(segments: string[], secret: Span[]): string {
-  const orders = clauses(segments).filter((span) => aboutTheCaller(read(segments, span)));
-  return without(segments, [...secret, ...orders])
+  return without(segments, [...secret, ...orders(segments)])
     .map((line) => clean(line).replace(/^[\s,;.-]+|[\s,;-]+$|\s+(and|for|with|but)\s*$/g, ""))
     .filter(isReal)
     .map((line, i, all) => (i < all.length - 1 ? sentence(line) : line))

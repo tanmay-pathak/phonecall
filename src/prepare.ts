@@ -1,5 +1,5 @@
 import { type Brief, NO_PURPOSE, type ParsedBrief, plainGoal, type SentBrief, sharedPrivate } from "./brief.ts";
-import { aboutTheCaller, clauses, content, exactTokens, find, hidden, isObject, lines, merged, newWords, oneLine, overlaps, read, sentenceAround, type Span, stem, supported, without } from "./evidence.ts";
+import { aboutTheCaller, clauses, content, exactTokens, find, hidden, isObject, lines, merged, newWords, oneLine, orders, overlaps, read, sentenceAround, type Span, stem, supported, without } from "./evidence.ts";
 import { hidesName } from "./prompt.ts";
 import { askForJson, textModels } from "./text-model.ts";
 import type { Env } from "./types";
@@ -85,7 +85,7 @@ function readSource(sent: SentBrief, brief: Brief, name: string, reply: Item, hi
   const secret = isText ? merged(all, [...hidden(all), ...items(reply.private).flatMap(({ quote }) => find(all, quote))]) : hidden([brief.goal]).filter((span) => !supported(read([brief.goal], span), given)).map((span) => ({ ...span, segment: goalAt }));
   const secrets = secret.map((span) => read(all, span));
   const hideName = hiddenName || (!!name && secrets.some((text) => hidesName(text, name)));
-  const open = without(shareable, secret);
+  const open = without(shareable, [...secret, ...orders(shareable)]);
   if (name && !hideName) open.push(name);
   return { open, all, secret, closed: [...limits, ...secrets, hideName ? name : ""].join(" | ") };
 }
@@ -172,14 +172,14 @@ export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, na
   return keepSafe(result);
 }
 
-// The parts of the input whose numbers, or most of whose words, didn't make it into the brief
+// The parts of the input whose numbers, or most of whose words, didn't make it into the brief.
 function missing(brief: Brief, segments: string[]): string[] {
   const written = [brief.who, brief.goal, brief.done, ...brief.facts.map((f) => `${f.label} ${f.detail}`), ...brief.questions, ...brief.may_agree, ...brief.must_refuse, ...brief.check_when].join(" | ");
   const tokens = exactTokens(written);
   return clauses(segments)
     .map((span) => read(segments, span))
     .filter((clause) => {
-      if (aboutTheCaller(clause) || VOICEMAIL.test(clause) || !/[\p{L}\p{N}]/u.test(clause)) return false;
+      if (VOICEMAIL.test(clause) || !/[\p{L}\p{N}]/u.test(clause)) return false;
       const words = content(clause);
       return [...exactTokens(clause)].some((t) => !tokens.has(t)) || (words.length > 1 && newWords(clause, written).length > words.length / 2);
     });

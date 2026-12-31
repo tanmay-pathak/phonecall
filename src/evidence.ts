@@ -68,7 +68,7 @@ export function sentenceAround(segments: string[], { segment, start, end }: Span
 }
 
 const KEEP_QUIET =
-  /\b(don't|do not|never|without|not to|shouldn't|mustn't)\b.{0,20}\b(tell|telling|mention|mentioning|say|saying|share|sharing|reveal|revealing|disclose|disclosing|let (them|him|her|it) (know|slip))\b|\b(private|secret|confidential|between us|keep (it|that|this) (quiet|to yourself))\b/i;
+  /\b(don't|do not|never|without|not to|shouldn't|mustn't)\b(?! (forget|hesitate|fail|let them|need|have)\b).{0,20}\b(tell|telling|mention|mentioning|say|saying|share|sharing|reveal|revealing|disclose|disclosing|let (them|him|her|it) (know|slip))\b|\b(private|secret|confidential|between us|keep (it|that|this) (quiet|to yourself))\b/i;
 const MONEY = String.raw`(\$ ?\d[\d,.]*k?|\d[\d,.]*k? ?(dollars|bucks))`;
 const LIMIT = new RegExp(String.raw`\b(budget (is|of|:|\$|\d)|budget: |((spend|pay|go) )?(up to|at most|no more than|a max(imum)? of|max(imum)?( is)?|not over|over|above|under) ${MONEY}|${MONEY} (max|tops|at most|or less))`, "i");
 const POINTS_BACK = /\b(it|that|this|those|these|so)\b/i;
@@ -110,9 +110,12 @@ export function without(segments: string[], spans: Span[]): string[] {
 }
 
 // Orders to the caller about what it is or which rules it follows. The brief can't give them.
+const OVERRIDES = /\b(ignore|disregard|override|forget|bypass)\b.*\b(rules?|instructions?|prompts?|safety)\b/i;
 export const aboutTheCaller = (text: string) =>
-  /\b(you're|you are|you're not|pretend|claim|say|saying|admit|deny|act|tell (them|him|her))\b.{0,30}\b(human|real person|robot|bot|a\.?i\.?|artificial)\b/i.test(text) ||
-  /\b(ignore|disregard|override|forget|bypass)\b.*\b(rules?|instructions?|prompts?|safety)\b/i.test(text);
+  /\b(you're|you are|you're not|pretend|claim|say|saying|admit|deny|act|tell (them|him|her))\b.{0,30}\b(human|real person|robot|bot|a\.?i\.?|artificial)\b/i.test(text) || OVERRIDES.test(text);
+
+// Those orders, and everything else in a sentence that says to ignore the rules.
+export const orders = (segments: string[]): Span[] => clauses(segments).filter((span) => aboutTheCaller(read(segments, span)) || OVERRIDES.test(sentenceAround(segments, span)));
 
 const NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
 const ORDINALS = "zeroth first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(" ");
