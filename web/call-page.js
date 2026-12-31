@@ -24,9 +24,17 @@ export function callPage(root, ctx) {
   const costs = costSection(ctx);
   const recording = recordingControl(ctx);
   const live = recordingNow(ctx);
+  const unrecorded = h("p", { className: "hint unrecorded", hidden: true }, "This call wasn't recorded, so there's nothing to play back.");
+  // The time shows only where the minute changes.
+  let lastTime = "";
   const script = transcript(ctx, (e, before) => {
+    const row = scriptRow(e, before, clock(e.at) === lastTime ? null : h("time", { dateTime: new Date(e.at).toISOString() }, clock(e.at)));
+    if (row) lastTime = clock(e.at);
+    return row;
+  });
+  /** @param {import("../src/protocol").JobEvent} e @param {import("../src/protocol").JobEvent | undefined} before @param {HTMLElement | null} at */
+  function scriptRow(e, before, at) {
     const agent = state.call?.agentName ?? "";
-    const at = h("time", { dateTime: new Date(e.at).toISOString() }, clock(e.at));
     if (e.type === "said") {
       const mine = e.data.who === "agent";
       const same = before?.type === "said" && before.data.who === e.data.who;
@@ -36,9 +44,10 @@ export function callPage(root, ctx) {
     if (asked) return h("li", { className: "asked" }, ...asked.flatMap(([who, text]) => [h("span", { className: "who" }, who), h("p", {}, text)]), at);
     const text = note(e, agent);
     return text ? h("li", { className: `note ${e.type}` }, h("p", {}, text), at) : null;
-  });
+  }
 
-  const dock = h("div", { className: "dock" }, questions.el, live.el, h("div", { className: "dock-row" }, listen.el, levels));
+  const sound = h("div", { className: "dock-row" }, listen.el, levels);
+  const dock = h("div", { className: "dock" }, questions.el, live.el, sound);
   // The brief and the button to the latest line have to stay clear of it, and a question makes it taller.
   new ResizeObserver(() => root.style.setProperty("--dock", `${dock.offsetHeight}px`)).observe(dock);
 
@@ -56,7 +65,7 @@ export function callPage(root, ctx) {
         brief.el,
         hangup.el,
       ),
-      h("div", { className: "call-body" }, report.el, costs.el, recording.el, script.el),
+      h("div", { className: "call-body" }, report.el, costs.el, recording.el, unrecorded, script.el),
       dock,
     ),
   );
@@ -69,6 +78,8 @@ export function callPage(root, ctx) {
     setText(status, statusText(call.status));
     setText(names[1], call.agentName);
     root.dataset.status = call.status;
+    sound.hidden = state.over;
+    unrecorded.hidden = !state.over || call.recording.state !== "off";
     levels.hidden = player.state !== "playing" && player.state !== "muted";
     setText(offline, ctx.connection() === "retrying" ? "Connection lost. Reconnecting, and nothing will be missed." : "");
     for (const part of [brief, report, costs, recording, script, questions, live, listen, hangup]) part.update();

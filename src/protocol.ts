@@ -73,6 +73,8 @@ export interface CallRow {
   created_at: number;
   // Null until the call's costs have been worked out. For a call made before there were costs, that is when someone opens it.
   cost: CostSum | null;
+  // How a finished call went, as in its report. Null for a live call, and for one that finished before the list had this.
+  outcome: string | null;
 }
 
 // off: never asked for. on: recording now. saved: over, and can be played. `deleteAt` is null if it is kept.
