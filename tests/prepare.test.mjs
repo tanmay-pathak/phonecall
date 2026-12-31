@@ -17,6 +17,35 @@ const TABLE_REPLY = {
   may_agree: [{ quote: "Any time from 6:30 to 8 is fine." }],
   must_refuse: [{ quote: "No deposit." }],
 };
+// What grok-4.3 really answered for two made-up briefs. The first is from when the rules led it to copy "clear": false.
+const ONE_LINE = "book a table for two Saturday at 7";
+const NO_LIMITS = { may_agree: [], must_refuse: [], private: [], check_when: [] };
+const UNCLEAR_REPLY = { clear: false, who: null, goal: "book a table for two on Saturday at 7", done: null, facts: [], questions: [], unknowns: ["restaurant name", "time confirmation"], ...NO_LIMITS };
+const CLEAR_REPLY = {
+  clear: true,
+  who: { text: "a restaurant", quote: "" },
+  goal: "book a table for two on Saturday at 7",
+  done: "table is booked for two on Saturday at 7",
+  facts: [],
+  questions: [],
+  unknowns: ["restaurant name", "exact time", "name for the booking", "phone number"],
+  ...NO_LIMITS,
+};
+const STIFF = { who: "The host at a restaurant", goal: "I'd like to book a table for two on Saturday at seven in the evening." };
+const STIFF_REPLY = {
+  clear: true,
+  who: { text: "The host at a restaurant", quote: "The host at a restaurant" },
+  goal: "Book a table for two on Saturday at seven in the evening.",
+  done: "A table for two on Saturday at seven is confirmed.",
+  facts: [
+    { label: "number of people", detail: "two", quote: "for two" },
+    { label: "day", detail: "Saturday", quote: "on Saturday" },
+    { label: "time", detail: "seven in the evening", quote: "at seven in the evening" },
+  ],
+  questions: [{ text: "Do they have a table available for two on Saturday at seven?", quote: "" }],
+  unknowns: ["name for the reservation", "phone number"],
+  ...NO_LIMITS,
+};
 let w;
 
 before(async () => {
@@ -226,7 +255,7 @@ for (const [name, answer] of [
     w.preparing.answer = answer;
     const start = Date.now();
     const text = await w.call({}, { brief: TABLE });
-    // The time limit is 10 seconds, and timers run 20 times faster here.
+    // Two tries of 4 seconds each, and timers run 20 times faster here.
     assert.ok(Date.now() - start < 3000);
     assert.equal(text.dials, 1);
     assert.match(text.started.body.warnings.join(), /couldn't be prepared/);
@@ -235,30 +264,89 @@ for (const [name, answer] of [
 
     const full = brief({ goal: "I'd like to order a pizza.", may_agree: ["Up to 30 minutes"], unknowns: ["Any allergies"] });
     const c = await w.call({}, { brief: full });
-    assert.deepEqual([(await c.stub.storedJob()).brief, c.started.body.unknowns], [full, ["Any allergies"]]);
+    assert.deepEqual([(await c.stub.storedJob()).brief, c.started.body.unknowns], [{ ...full, goal: "Order a pizza." }, ["Any allergies"]]);
   });
 }
 
-test("the backup model prepares the brief when the first one fails, and a rejected effort is tried without one", async () => {
+test("a failed request is sent once more to the same fast model, which never reasons", async () => {
   const seen = [];
   w.preparing.answer = ({ model, reasoning_effort }) => {
     seen.push([model, reasoning_effort]);
-    return model === "grok-4.7" ? status(reasoning_effort ? 400 : 500)() : preparedAs(TABLE_REPLY)();
+    return seen.length === 1 ? status(500)() : preparedAs(TABLE_REPLY)();
   };
   const c = await w.call({}, { brief: TABLE });
-  assert.deepEqual(seen, [["grok-4.7", "low"], ["grok-4.7", undefined], ["grok-4.3", "none"]]);
+  assert.deepEqual(seen, [["grok-4.3", "none"], ["grok-4.3", "none"]]);
   assert.equal((await c.stub.storedJob()).brief.goal, TABLE_REPLY.goal);
   assert.equal(c.started.body.warnings, undefined);
 });
 
-test("a model that can't tell what the call is for refuses it before anything is reserved, but not when the goal was sent", async () => {
-  w.preparing.answer = preparedAs({ clear: false });
-  const before = [w.dials, (await w.registry.reservations()).length];
-  const { status: code, body } = await w.api("POST", "/jobs", { to: TO, brief: "The usual thing please" });
-  assert.equal(code, 400);
-  assert.match(body.error, /what is the call for\?/);
-  assert.deepEqual([w.dials, (await w.registry.reservations()).length], before);
-  assert.equal((await w.api("POST", "/brief/check", { brief: brief() })).status, 200);
+test("a false clear flag doesn't block a call", async () => {
+  w.preparing.answer = preparedAs(UNCLEAR_REPLY);
+  const c = await w.call({}, { brief: ONE_LINE, principal: "Robin" });
+  assert.equal(c.dials, 1);
+  assert.match(c.started.body.warnings.join(), /couldn't tell what the call is for/);
+  const job = await c.stub.storedJob();
+  assert.deepEqual([job.brief, job.original], [parseBrief(ONE_LINE).brief, ONE_LINE]);
+  const { status: code, body } = await w.api("POST", "/brief/check", { brief: ONE_LINE });
+  assert.deepEqual([code, body.brief, body.warnings.length], [200, briefText(parseBrief(ONE_LINE).brief), 1]);
+});
+
+test("text that code can see has no purpose is still refused", async () => {
+  for (const nothing of ["", "none", "pizza"]) assert.equal((await w.api("POST", "/jobs", { to: TO, brief: nothing })).status, 400);
+});
+
+// ---- Real replies from grok-4.3 without reasoning ----
+
+test("a real reply to one line leaves out the unknowns that the input answers", () => {
+  const b = prepared(ONE_LINE, CLEAR_REPLY, "Robin");
+  assert.deepEqual([b.goal, b.facts, b.unknowns], ["Book a table for two on Saturday at 7", [], ["restaurant name", "phone number"]]);
+  assert.deepEqual(prepared(ONE_LINE, UNCLEAR_REPLY, "Robin").unknowns, ["restaurant name"]);
+  assert.ok(prepared(ONE_LINE, CLEAR_REPLY).unknowns.includes("name for the booking"), "nobody gave a name");
+  assert.ok(prepared(ONE_LINE, CLEAR_REPLY, "Robin", true).unknowns.includes("name for the booking"), "the name is private");
+});
+
+test("a real reply to a stiff goal gives a plain purpose, and no facts that repeat it", () => {
+  const b = prepared(STIFF, STIFF_REPLY, "Robin");
+  assert.deepEqual([b.goal, b.facts, b.unknowns], ["Book a table for two on Saturday at seven in the evening.", [], ["phone number"]]);
+  assert.match(briefText(b), /^You're calling the host at a restaurant\. What it's about: Book a table/);
+  for (const goal of ["They want to book a table for two on Saturday at seven in the evening.", "Book a table for two, Saturday at 7 in the evening"]) assert.match(prepared(STIFF, { ...STIFF_REPLY, goal }, "Robin").goal, /^Book a table for two/, goal);
+});
+
+test("a goal is never a line to read out, even without the model", () => {
+  for (const [goal, plain] of [
+    [STIFF.goal, "Book a table for two on Saturday at seven in the evening."],
+    ["I want to move my cleaning to Thursday.", "Move my cleaning to Thursday."],
+    ["Hi, we'd like to know when you close.", "Find out when you close."],
+    ["I'm after a rough price for drywall.", "Ask for a rough price for drywall."],
+    ["I'm calling about a lost card.", "Call about a lost card."],
+    ["I'd like you to hold a book.", "Ask them to hold a book."],
+    ["I don't want to renew my plan.", "I don't want to renew my plan."],
+  ])
+    for (const sent of [goal, { goal }]) assert.equal(parseBrief(sent).brief.goal, plain);
+});
+
+test("an unknown stays open when the input answers it only in part", () => {
+  const open = (sent, unknown) => prepared(sent, { unknowns: [unknown] }, "Robin").unknowns.length === 1;
+  for (const [sent, unknown] of [
+    ["Book a table for Friday between 6pm and 8pm", "exact time"],
+    ["Book a haircut at 12 Elm Street for Friday", "exact time"],
+    ["Book a table for 7pm on Friday", "party size"],
+    ["Book a visit for Tuesday or Wednesday", "exact day"],
+    ["Book a table for two on Friday at 7", "last name"],
+    ["Book a table for two on Friday at 7", "whether another time works"],
+  ])
+    assert.ok(open(sent, unknown), `${sent}: ${unknown}`);
+  assert.ok(!open("Book a table for two on Friday at 7", "party size"));
+});
+
+test("a fact stays when its label says more than the goal", () => {
+  const b = prepared("Order a cake with nuts for two on Friday", { goal: "Order a cake with nuts for two on Friday", facts: [{ label: "Allergies", detail: "nuts", quote: "nuts" }] });
+  assert.deepEqual(b.facts.map((f) => f.label), ["Allergies"]);
+});
+
+test("a capital in who is kept when it belongs to a name", () => {
+  const calling = (who) => briefText(parseBrief({ who, goal: "Book a table." }).brief).split(". What")[0];
+  assert.deepEqual(["The host at a restaurant", "The Corner Kitchen", "A plumber", "Corner Kitchen"].map(calling), ["You're calling the host at a restaurant", "You're calling The Corner Kitchen", "You're calling a plumber", "You're calling Corner Kitchen"]);
 });
 
 test("the brief is prepared before a number is dialed or minutes are reserved", async () => {
@@ -284,7 +372,8 @@ test("a check prepares the brief too, shows what the caller would read, and neve
 
 test("what the preparation cost is part of the call's costs, with every try", async () => {
   // 10,000 ticks are a millionth of a dollar.
-  w.preparing.answer = ({ model }) => (model === "grok-4.3" ? preparedAs({}, 12_340_000)() : status(503)());
+  let tries = 0;
+  w.preparing.answer = () => (++tries === 2 ? preparedAs({}, 12_340_000)() : status(503)());
   const c = await w.call({}, { brief: TABLE });
   await c.twilio("no-answer");
   await c.done();

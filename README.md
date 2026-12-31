@@ -257,7 +257,7 @@ For example, `docs/briefs/garage.json`:
 }
 ```
 
-`phonecall brief` prints a blank object, with a short checklist for home services, bookings, accounts and other calls. The Worker refuses a brief only if it can't tell what the call is for, or if it has a wrong type, an unknown field or something both private and shared. It lists every such problem at once and doesn't dial.
+`phonecall brief` prints a blank object, with a short checklist for home services, bookings, accounts and other calls. The Worker refuses a brief only if it is empty or a single word, or if it has a wrong type, an unknown field or something both private and shared. It lists every such problem at once and doesn't dial.
 
 - Look up public details yourself. Before the call, ask the person you're calling for about anything that is likely to come up, such as a name, a time, allergies or a callback number.
 - Give facts, not a script. With lines to say, the caller sounds like it is reading a form.
@@ -265,7 +265,7 @@ For example, `docs/briefs/garage.json`:
 
 ### How the brief is prepared
 
-Before a call reserves minutes or dials, Grok 4.7 puts the brief into everyday words and sorts it into the fields above. If that fails or takes over 6.5 seconds, Grok 4.3 tries, within 10 seconds in all. The code is in `src/prepare.ts`.
+Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. If that fails or takes over 4 seconds, it is asked once more, so this never takes over 8 seconds. The code is in `src/prepare.ts`.
 
 The model can't change what you allowed or add facts. Code checks its reply:
 
@@ -277,7 +277,11 @@ The model can't change what you allowed or add facts. Code checks its reply:
 
 These checks match words, so they can miss a secret that is worded in an unusual way. To be sure that something is kept back, send it in `private`.
 
-What the brief leaves open comes back as `unknowns` when the call starts, so that you can find out while the phone rings. If the brief can't be prepared, the call still goes ahead with what you sent, and a warning says so.
+What the brief leaves open comes back as `unknowns` when the call starts, so that you can find out while the phone rings. What your brief already answers, such as the time or the name in `--for`, isn't listed.
+
+The goal becomes a plain purpose, such as "Book a table for two, Saturday at 7", so that the caller has no line to read out. Code removes an opening such as "I'd like to" even if the model doesn't.
+
+If the brief can't be prepared, or the model can't tell what the call is for, the call still goes ahead with what you sent, and a warning says so.
 
 `--check` does the same and prints the result. A call prepares its brief again, so the wording can differ. A call's page shows the prepared brief, with what you sent below it. The report compares what was agreed with what you sent.
 

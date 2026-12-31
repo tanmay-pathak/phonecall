@@ -97,12 +97,11 @@ function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): Read
 const names = ({ who, goal, done, facts, questions }: ParsedBrief["brief"], name: string) =>
   ` ${[who, goal, done, ...facts.map((f) => f.detail), ...questions].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `.includes(` ${name.toLowerCase()} `);
 
-type Ready = Extract<Prepared, { brief: unknown }> & { warnings: string[] };
+type Ready = Prepared & { warnings: string[] };
 
-async function prepare(env: Env, { call, sent, parsed, hiddenName }: Read): Promise<Ready | Refused> {
+async function prepare(env: Env, { call, sent, parsed, hiddenName }: Read): Promise<Ready> {
   const result = await prepareBrief(env, sent, parsed, call.principal, hiddenName);
-  if ("problem" in result) return { error: result.problem, status: 400 };
-  return { ...result, warnings: [...parsed.warnings, ...(result.prepared ? [] : ["the brief couldn't be prepared, so the caller reads it as you sent it"])] };
+  return { ...result, warnings: [...parsed.warnings, ...(result.warning ? [result.warning] : [])] };
 }
 
 // Never touches a job or the registry, so it can't start a call or reserve minutes.
@@ -110,14 +109,13 @@ export async function checkRequest(env: Env, input: StartRequest): Promise<{ bri
   const read = readRequest(env, input, false);
   if ("error" in read) return read;
   const ready = await prepare(env, read);
-  return "error" in ready ? ready : { brief: briefText(ready.brief), unknowns: ready.brief.unknowns, warnings: ready.warnings };
+  return { brief: briefText(ready.brief), unknowns: ready.brief.unknowns, warnings: ready.warnings };
 }
 
 export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; recording: boolean; unknowns: string[]; note?: string; warnings?: string[] } | Refused> {
   const read = readRequest(env, input, true);
   if ("error" in read) return read;
   const ready = await prepare(env, read);
-  if ("error" in ready) return ready;
   const id = `job_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const result = await job(env, id).start({ id, origin, ...read.call, brief: ready.brief, original: read.sent, preparations: ready.attempts });
   if ("error" in result) return { error: result.error, status: result.status ?? 502 };

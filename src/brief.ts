@@ -111,7 +111,7 @@ export function parseBrief(input: unknown): ParsedBrief | { problems: string[] }
     const goal = plainGoal(segments, secret);
     if (!goal) return { problems: [NO_PURPOSE] };
     const brief: Brief = { who: "", goal, done: "", facts: [], questions: [], unknowns: [], may_agree: [], must_refuse: [], private: secret.map((span) => read(segments, span)), check_when: [] };
-    return { brief, sent: [], warnings: warnings(brief) };
+    return { brief, sent: [], warnings: warnings({ ...brief, goal: clean(input) }) };
   }
   if (!isObject(input)) return { problems: [NO_PURPOSE] };
   const problems = Object.keys(input)
@@ -142,17 +142,38 @@ export function parseBrief(input: unknown): ParsedBrief | { problems: string[] }
   if (JSON.stringify(input).length > MAX_LENGTH) problems.push(tooLong);
   brief.goal ||= brief.done || brief.questions.join(" ") || brief.facts.map((f) => `${f.label}: ${f.detail}`).join(". ");
   if (!brief.goal && !problems.length) problems.push(NO_PURPOSE);
-  return problems.length ? { problems } : { brief, sent, warnings: warnings(brief) };
+  return problems.length ? { problems } : { brief: { ...brief, goal: purpose(brief.goal) }, sent, warnings: warnings(brief) };
 }
 
 // The text itself, apart from what it says to keep quiet and any order about what the caller is.
 export function plainGoal(segments: string[], secret: Span[]): string {
-  return without(segments, [...secret, ...orders(segments)])
+  const goal = without(segments, [...secret, ...orders(segments)])
     .map((line) => clean(line).replace(/^[\s,;.-]+|[\s,;-]+$|\s+(and|for|with|but)\s*$/g, ""))
     .filter(isReal)
     .map((line, i, all) => (i < all.length - 1 ? sentence(line) : line))
     .join(" ");
+  return purpose(goal);
 }
+
+const WISH = "(?:i|we)(?:(?:['’]d| would) (?:really |just )?(?:like|love)| (?:really |just )?(?:want|need))";
+const BUSY = "(?:i['’]m|i am|we['’]re|we are)";
+const OPENERS: [RegExp, string][] = [
+  [new RegExp(`^(?:${WISH}|${BUSY} (?:hoping|looking|trying|calling|phoning)) to (?:know|find out|learn|hear) `, "i"), "Find out "],
+  [new RegExp(`^${WISH} you to (?=(?:call|phone|ring)\\b)`, "i"), ""],
+  [new RegExp(`^${WISH} you to `, "i"), "Ask them to "],
+  [new RegExp(`^(?:${WISH}|${BUSY} (?:hoping|looking|trying|calling|phoning)) to (?!be\\b)(?=\\p{L})`, "iu"), ""],
+  [new RegExp(`^${BUSY} (?:calling|phoning) (?:about|regarding) `, "i"), "Call about "],
+  [new RegExp(`^(?:${WISH}|${BUSY} (?:after|looking for|hoping for)) (?!(?:to|you|it|them|that|this)\\b)(?=[\\p{L}\\p{N}])`, "iu"), "Ask for "],
+];
+const capital = (text: string) => text.replace(/^\p{Ll}+(?![\p{L}\p{N}])/u, (word) => word[0].toUpperCase() + word.slice(1));
+
+// "I'd like to book a table" is a line that the caller would read out. "Book a table" isn't.
+export function withoutOpener(text: string): string {
+  const plain = text.replace(/^(hi|hello|hey)( there)?[,.!]\s+/i, "");
+  const [opener, instead] = OPENERS.find(([pattern]) => pattern.test(plain)) ?? [];
+  return opener ? capital(plain.replace(opener, instead!)) : plain;
+}
+export const purpose = (text: string) => capital(withoutOpener(text));
 
 // The private items that also stand in a part that the caller may share. It can't do both.
 export function sharedPrivate(brief: Brief): number[] {
@@ -173,6 +194,8 @@ function warnings(brief: Brief): string[] {
 }
 
 const sentence = (text: string) => (/[.?!]["')]?$/.test(text) ? text : `${text}.`);
+// "The host" becomes "the host". A capital in the next word means a name, like "The Corner Kitchen".
+const midSentence = (who: string) => who.replace(/^(The|An?|My|Our|Their|Some|Someone|Whoever)(?= \p{Ll})/u, (word) => word.toLowerCase());
 const group = (title: string, items: string[]) => (items.length ? `${title}\n${items.map((item) => `- ${item}`).join("\n")}` : "");
 
 // The brief as the caller reads it. What it may share comes first, and what it must keep to itself comes last.
@@ -180,7 +203,7 @@ const group = (title: string, items: string[]) => (items.length ? `${title}\n${i
 export function briefText(brief: Brief | string): string {
   if (typeof brief === "string") return brief.trim();
   return [
-    [brief.who && `You're calling ${sentence(brief.who)}`, `What it's about: ${sentence(brief.goal)}`, brief.done && `It's done when: ${sentence(brief.done)}`].filter(Boolean).join(" "),
+    [brief.who && `You're calling ${sentence(midSentence(brief.who))}`, `What it's about: ${sentence(brief.goal)}`, brief.done && `It's done when: ${sentence(brief.done)}`].filter(Boolean).join(" "),
     group("You may share, when it comes up:", brief.facts.map((f) => `${f.label}: ${f.detail}`)),
     group("Find out:", brief.questions),
     group("You don't know, so check if it comes up:", brief.unknowns),

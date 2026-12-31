@@ -6,11 +6,14 @@ export type Message = { role: "system" | "user"; content: string };
 // Called when a request starts. What it returns is called once, when that request is over.
 export type Watcher = (model: string, effort: string | undefined) => (result: { usage?: any; error?: string }) => void;
 
-// The report and the brief's preparation use the same models.
+// For the report, which nobody waits for on the phone.
 export const textModels = (env: Env): ModelChoice[] => [
   { model: env.SUMMARY_MODEL || "grok-4.7", effort: "low" },
   { model: "grok-4.3", effort: "none" },
 ];
+
+// For the brief, which holds up the dial, so it never reasons. A reasoning model takes 10 to 20 seconds here.
+export const FAST_MODEL: ModelChoice = { model: "grok-4.3", effort: "none" };
 
 // One time limit covers both requests, so a model that rejects the effort gets no extra time.
 export async function askForJson(env: Env, messages: Message[], { model, effort }: ModelChoice, signal: AbortSignal, watch: Watcher): Promise<Record<string, any>> {
@@ -18,7 +21,7 @@ export async function askForJson(env: Env, messages: Message[], { model, effort 
 }
 
 // Null means that the model may not accept the effort, so it's worth asking again without one.
-async function request(env: Env, messages: Message[], model: string, effort: string | undefined, signal: AbortSignal, watch: Watcher): Promise<Record<string, any> | null> {
+export async function request(env: Env, messages: Message[], model: string, effort: string | undefined, signal: AbortSignal, watch: Watcher): Promise<Record<string, any> | null> {
   const over = watch(model, effort);
   let usage: any;
   try {

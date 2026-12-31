@@ -149,7 +149,7 @@ test("the CLI takes the brief from a file or stdin", async () => {
     const run = await cli(["call", TO, ...args], input);
     assert.equal(run.code, 0, run.stderr);
     assert.equal(JSON.parse(run.stdout).job_id, c.id);
-    assert.deepEqual((await c.stub.storedJob()).brief, GARAGE);
+    assert.deepEqual((await c.stub.storedJob()).brief, parseBrief(GARAGE).brief);
   }
 });
 
@@ -209,7 +209,7 @@ test("a call saved with a text brief still opens in the report, the list and the
 
 test("the list shows the goal", async () => {
   const c = await w.call({}, { brief: GARAGE });
-  assert.equal((await w.api("GET", "/jobs?limit=100")).body.find((j) => j.id === c.id).brief, GARAGE.goal);
+  assert.equal((await w.api("GET", "/jobs?limit=100")).body.find((j) => j.id === c.id).brief, parseBrief(GARAGE).brief.goal);
 });
 
 // ---- Facts that the caller wasn't given ----

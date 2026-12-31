@@ -152,11 +152,11 @@ export function exactTokens(text: string): Set<string> {
   return found;
 }
 
-const wordsOf = (text: string) => plainMarks(text).toLowerCase().match(/[\p{L}\p{N}]+(?:'\p{L}+)?/gu)?.map((w) => w.replace(/'s$/, "")) ?? [];
+export const wordsOf = (text: string) => plainMarks(text).toLowerCase().match(/[\p{L}\p{N}]+(?:'\p{L}+)?/gu)?.map((w) => w.replace(/'s$/, "")) ?? [];
 const FILLER = new Set(
-  "a about after again all already also am an and any anyone anything are as ask asked asking at back be because been before being both but by call called caller calling can could did do does doesn't doing don't each either else ever for from get gets getting give given gives go going gone good got had has have having he her here him his how i i'd i'll i'm if in into is it its just know known let like likes make may me might more most much must my need needed needs no none nor not of ok okay on one only or other our out over own party people person please rather said same say says she should so some someone something than that that's the their them then there these they they're they've thing things this those through to too up us use very want wanted wants was way we well were what when where whether which while who why will with without would yes yet you your".split(" "),
+  "a about after again all already also am an and any anyone anything are as ask asked asking at back be because been before being both but by call called caller calling can could did do does doesn't doing don't each either else ever find for from get gets getting give given gives go going gone good got had has have having he her here him his how i i'd i'll i'm if in into is it its just know known let like likes make may me might more most much must my need needed needs no none nor not of ok okay on one only or other our out over own party people person please rather said same say says she should so some someone something than that that's the their them then there these they they're they've thing things this those through to too up us use very want wanted wants was way we well were what when where whether which while who why will with without would yes yet you your".split(" "),
 );
-const FIRST_WORDS = /^(additional|allergies|another|arrange|available|book|cancel|change|check|checking|collect|confirm|contact|cost|details|exact|expected|find|hours|move|name|names|opening|order|pick|price|report|request|reschedule|schedule|see|set|special|time|total|try|update|\p{L}+ing)$/iu;
+const FIRST_WORDS = /^(additional|allergies|another|arrange|available|book|cancel|change|check|checking|collect|confirm|contact|cost|buy|purchase|reserve|details|exact|expected|find|hours|move|name|names|opening|order|pick|price|report|request|reschedule|schedule|see|set|special|time|total|try|update|\p{L}+ing)$/iu;
 export const stem = (word: string) => (word.length > 5 ? word.slice(0, 5) : word.replace(/s$/, ""));
 
 export const content = (text: string) => wordsOf(text).filter((w) => !FILLER.has(w) && !NUMBER.has(w) && !DAYS.has(w) && !/^\d/.test(w));
@@ -166,6 +166,40 @@ const stems = (text: string) => new Set(wordsOf(text).map(stem));
 export function newWords(text: string, source: string): string[] {
   const known = stems(source);
   return content(text).filter((w) => !known.has(stem(w)));
+}
+
+const COUNT = String.raw`(?:\d{1,2}|${NUMBERS.slice(1).join("|")})`;
+const NOT_PEOPLE = String.raw`(?! ?(?:[ap]\.?m\b|:|o'clock|hours?|minutes?|days?|nights?|weeks?|months?|dollars|bucks|%))`;
+// What may follow a time, so that "at 12 Elm Street" isn't one.
+const AFTER_TIME = String.raw`(?=\s*(?:$|[.,;!?)|]|:\d\d|[ap]\.?m\b|o'clock|(?:on|in the|for|with|under|please|today|tonight|tomorrow|this|next|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b))`;
+const AT_A_TIME = new RegExp(String.raw`(?<!\b(?:open|opens|close|closes|not) )\bat (?:about |around )?(?:(?:${COUNT}\b|noon|midnight)${AFTER_TIME})|(?<!\b(?:after|before|from|between|until|till|by|to|or|and|than|at) )\b\d{1,2}(?::\d\d)? ?[ap]\.?m\b(?! (?:or|to|and) \d)`, "i");
+const NAMED = /\b(under the name|(booking )?name:|name for the (booking|order|reservation|appointment):) /i;
+const HOW_MANY = new RegExp(String.raw`\b(?:for|party of|group of) ${COUNT}\b${NOT_PEOPLE}|\b${COUNT} (?:people|guests|persons|adults|of us)\b`, "i");
+const ONE_DAY = /^(sunday|monday|tuesday|wednesday|thursday|friday|saturday|today|tonight|tomorrow)$/;
+const PHONE = /\d(?:[ ().-]*\d){6,}/;
+const AROUND = "a an the of for to is it on in under your their what which exact preferred specific requested desired confirm confirmed confirmation booking reservation order appointment table visit".split(" ");
+
+// The questions that nearly every call brings up: how they are worded, and whether the input answers them.
+const COMMON: { about: RegExp; words: string[]; answered: (source: string, name: string) => boolean }[] = [
+  { about: /\bnames?\b/, words: ["name", "names", "contact", "person", "book", "who"], answered: (source, name) => !!name || NAMED.test(source) },
+  { about: /\b(last|full) name\b/, words: ["name", "last", "full", "first", "and"], answered: (_, name) => name.includes(" ") },
+  { about: /\btimes?\b/, words: ["time", "times", "arrival", "start"], answered: (source) => AT_A_TIME.test(source) },
+  { about: /\b(day|date)\b/, words: ["day", "date"], answered: (source) => [...exactTokens(source)].filter((t) => ONE_DAY.test(t)).length === 1 },
+  { about: /\b(party size|people|guests|persons)\b/, words: ["party", "size", "number", "how", "many", "people", "guests", "persons"], answered: (source) => HOW_MANY.test(source) },
+  { about: /\b(phone|callback|contact) number\b/, words: ["phone", "callback", "contact", "number"], answered: (source) => PHONE.test(source) },
+];
+
+// Whether an open question is one of those, asks nothing more than that, and has its answer in the input.
+export function alreadyAnswered(question: string, source: string, name: string): boolean {
+  const asked = wordsOf(question);
+  return COMMON.some(({ about, words, answered }) => about.test(asked.join(" ")) && asked.every((w) => words.includes(w) || AROUND.includes(w)) && answered(source, name));
+}
+
+// Whether every word of `text` is in `source`, small ones too, with numbers and days in any form.
+export function repeats(text: string, source: string): boolean {
+  const known = stems(source);
+  const tokens = exactTokens(source);
+  return wordsOf(text).every((w) => known.has(stem(w)) || (exactTokens(w).size > 0 && [...exactTokens(w)].every((t) => tokens.has(t))));
 }
 
 // Whether every number, name, date and price in `text` is in `source` too.
