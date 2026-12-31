@@ -232,7 +232,7 @@ test("the voice session is timed even if xAI joins before Twilio reports the ans
 test("the caller is told to give its name and reason once if it joins partway through call screening", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Call screening.*join partway.*haven't given your name and reason, give them once/);
+  assert.match(c.instructions(), /Call screening: give your name and reason once.*until a person joins/);
 });
 
 // ---- Voicemail ----
@@ -282,7 +282,7 @@ test("the voicemail choice reaches the voice agent", async () => {
   assert.match(unset, /NEVER leave a message, even if the brief asks for one/);
   assert.match(await instructions({ voicemail: "hangup" }), /NEVER leave a message/);
   const fromBrief = await instructions({ voicemail: "message" });
-  assert.match(fromBrief, /leave a message.*only from what you may share/);
+  assert.match(fromBrief, /leave a message.*from what you may share/);
   assert.doesNotMatch(fromBrief, /unless the brief asks/);
   assert.match(await instructions({ voicemail: "message", voicemail_message: "Hi, Robin called." }), /exactly these words.*"Hi, Robin called\."/);
 });

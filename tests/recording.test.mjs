@@ -252,7 +252,7 @@ test("the caller can check whether the call is recorded, and gets the truth", as
   const yes = await tool(on, "check_recording");
   assert.equal(yes.recorded, true);
   assert.ok(on.prompts() > 0, "it is asked to answer");
-  assert.match(on.instructions(), /ALWAYS call `check_recording`.*NEVER deny, guess or dodge.*call `stop_recording` right away/);
+  assert.match(on.instructions(), /Asked about recording, call `check_recording` and say what it returns\. If they object, call `stop_recording` at once\. Don't raise it yourself/);
 });
 
 test("an objection deletes the audio for good, and the call and listening go on", async () => {

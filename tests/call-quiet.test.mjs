@@ -38,10 +38,10 @@ test("a few words in the same turn as a quiet turn are kept, and don't lead to a
 
 test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
   const c = await openedCall();
-  assert.match(c.instructions(), /Holding: when a person asks for a moment.*"sure, take your time" and call `stay_quiet` with "hold" in that same turn.*once per hold, then stay silent\. Any words to you, even just "yeah, please", mean they're back, unless they need more time: answer right away/);
-  assert.match(c.instructions(), /Unfinished sentences:.*"uh, that would be".*say nothing/);
+  assert.match(c.instructions(), /ask you to hold, say a word or two and `stay_quiet` with "hold"/);
+  assert.match(c.instructions(), /stop mid-sentence, `stay_quiet` with "pause"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
-  assert.match(tools.find((t) => t.name === "stay_quiet").description, /no words before or after it, except.*a person asks you to hold/);
+  assert.match(tools.find((t) => t.name === "stay_quiet").description, /Say nothing before or after it, except.*a person asks you to hold.*Never use it to avoid a person's question or hello/);
 });
 
 test("the agent is prompted once if nothing happens after a quiet turn", async () => {
@@ -49,7 +49,7 @@ test("the agent is prompted once if nothing happens after a quiet turn", async (
     const c = await openedCall();
     await quiet(c, waitingFor);
     await until("the prompt", () => c.prompts() === 2);
-    assert.match(c.outputs().at(-1).if_person, waitingFor === "beep" ? /^Say "Hello\?"$/ : /you there/);
+    assert.match(c.outputs().at(-1).if_person, waitingFor === "beep" ? /^Say a quick hello, nothing more\.$/ : /^Say hello again/);
     await pause();
     assert.equal(c.prompts(), 2);
   }
@@ -129,7 +129,7 @@ test("an answer that arrives while they talk is there before the agent's next tu
   await startTalking(c);
   await answerQ1(c);
   await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
-  assert.match(c.outputs().at(-1).note, /never say that you're still checking.*moved on/);
+  assert.match(c.outputs().at(-1).note, /moved on, let it go/);
   assert.equal(c.prompts(), 1);
   c.voice({ type: "input_audio_buffer.speech_stopped" });
   c.voice({ type: "response.created" });

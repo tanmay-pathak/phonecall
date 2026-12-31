@@ -28,7 +28,7 @@ const timedOut = (c, question) =>
 
 function assertStillWaiting(result, id) {
   assert.deepEqual([result.status, result.id], ["already_sent", id]);
-  assert.match(result.note, /already sent.*answer hasn't reached you yet.*Don't say anything else about it unless they talk/);
+  assert.match(result.note, /already sent.*answer hasn't reached you yet.*Don't bring it up again unless they talk/);
 }
 
 // The question isn't sent, and the caller gets a turn to say that the point stays open.
@@ -38,7 +38,7 @@ async function assertRefused(c, question, retry_of, reason) {
   const carriesNote = (m) => m.item?.type === "function_call_output" && JSON.parse(m.item.output).answers?.some((a) => a.question === question && a.answer === null && reason.test(a.note));
   const at = await until("the note", () => c.sent.findIndex(carriesNote) + 1);
   const { note } = JSON.parse(c.sent[at - 1].item.output).answers.find((a) => a.question === question);
-  assert.match(note, /Don't agree to it.*nothing is agreed on that part yet.*get back to them.*keep going/);
+  assert.match(note, /Don't agree to it.*this part is open.*get back to them.*carry on/);
   await until("the turn", () => c.sent[at]);
   assert.equal(c.sent[at].type, "response.create");
   assert.deepEqual(await sent(c), before);
@@ -215,13 +215,12 @@ test("a new point is sent while another waits and after another timed out", asyn
 
 test("the caller is told to check only what matters, and that every decision or acceptance does", async () => {
   const c = await openedCall({ principal: "Robin" });
-  assert.match(c.instructions(), /side detail that affects no goal, decision or acceptance, say "I'm not sure" and go on\. Otherwise.*`request_input`.*Don't promise to get back to them unless `check_messages` says to\./);
-  assert.match(requestInput(c).description, /can't answer or decide yourself, if the goal or a decision depends on it/);
+  assert.match(c.instructions(), /don't know or can't decide something small, say so and go on\. If it matters.*`request_input`/);
+  assert.match(requestInput(c).description, /fact or decision the call depends on and you don't have/);
 });
 
 test("the caller is told to name the earlier question whenever it asks about the same point", async () => {
   const c = await openedCall();
-  assert.match(c.instructions(), /Any question about the same point, however worded, needs `retry_of`/);
   assert.match(requestInput(c).parameters.properties.retry_of.description, /earlier question about the same point\. Always needed.*however this one is worded/);
 });
 

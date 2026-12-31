@@ -75,9 +75,9 @@ test("too many questions and script-like text give a warning, not a refusal", ()
 
 test("the caller's brief leads with the goal, says not to guess unknowns, and keeps private items out of what it may share", () => {
   const text = briefText(GARAGE);
-  assert.match(text.split("\n")[0], /calling Pine Street Drywall.*first sentence: I'm after a rough price to insulate and drywall a garage\./);
-  assert.match(text, /You don't know these\. If they come up, check, don't guess:\n- How many walls are bare/);
-  const [shareable, secret] = text.split("PRIVATE. Never say or hint at this:");
+  assert.match(text.split("\n")[0], /calling Pine Street Drywall.*What it's about: I'm after a rough price to insulate and drywall a garage\./);
+  assert.match(text, /You don't know, so check if it comes up:\n- How many walls are bare/);
+  const [shareable, secret] = text.split("PRIVATE, never say or hint at:");
   assert.doesNotMatch(shareable, /4,000/);
   assert.match(secret, /4,000/);
 });

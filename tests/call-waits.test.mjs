@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { answerQ1, openedCall, pause, quiet, speak, talks, waitingCall } from "./calls.mjs";
 import { brief, until } from "./fakes.mjs";
@@ -22,7 +23,7 @@ for (const [kind, quietFor] of [["pause", 1200], ["hold", 3800]]) {
     assert.deepEqual([c.prompts(), c.xaiHangups], [1, 0]);
     await until("the check", () => c.prompts() === 2, 2500);
     const { if_person, if_recording } = c.outputs().at(-1);
-    assert.equal(if_person, 'Say "Hello, you there?" and nothing else.');
+    assert.match(if_person, /^Say hello again.*words you haven't used yet\. Nothing else\.$/);
     assert.match(if_recording, /without a word/);
   });
 }
@@ -72,7 +73,7 @@ test("a hold that nobody comes back from ends in bounded time, whether the agent
   assert.equal(c.xaiHangups, 0);
   await quiet(c, "hold");
   await until("the goodbye", () => c.prompts() === 4, 6000);
-  assert.match(c.outputs().at(-1).if_person, /nothing's booked yet.*"thanks so much, bye" and call end_call/);
+  assert.match(c.outputs().at(-1).if_person, /nothing's set yet.*thank them, say bye and call end_call/);
   await until("the voice hangup", () => c.xaiHangups, 3000);
 });
 
@@ -94,7 +95,7 @@ for (const kind of ["hold", "pause"]) {
     c.voice({ type: "response.done" });
     // 2 seconds in a real call.
     await until("another look at what they said", () => c.prompts() === 2, 600);
-    assert.match(c.outputs().at(-1).if_person, /full sentence or a reply to you, answer them now.*more time, talked to someone else or stopped halfway, call stay_quiet without a word/);
+    assert.match(c.outputs().at(-1).if_person, /last words were for you, answer them now.*asked for time, spoke to someone else or stopped halfway, call stay_quiet without a word/);
     // It only gets one. If it stays quiet again, the ordinary wait goes on.
     await quiet(c, kind);
     await pause();
@@ -125,7 +126,7 @@ for (const [name, words, kind] of [["a remark to someone else", "Can you check t
     await quiet(c, "hold");
     c.voice({ type: "response.done" });
     await until("another look at what they said", () => c.prompts() > before, 600);
-    assert.match(c.outputs().at(-1).if_person, /full sentence or a reply to you, answer them now/);
+    assert.match(c.outputs().at(-1).if_person, /last words were for you, answer them now/);
   });
 }
 
@@ -159,6 +160,24 @@ test("no note about a silence describes it, because the agent could read that al
   const stayQuiet = callerTools({ principal: "Robin", principalGiven: true, brief: brief() }).find((t) => t.name === "stay_quiet");
   assert.deepEqual(stayQuiet.parameters.properties.kind.enum, Object.keys(QUIET_KINDS));
   assert.doesNotMatch(JSON.stringify(stayQuiet), /waiting/i);
+});
+
+test("no note or tool gives the caller a finished line to repeat, and its examples aren't in its notes", async () => {
+  const prompt = await import("../src/prompt.ts");
+  const job = { agentName: "Alex", principal: "Robin", principalGiven: true, brief: brief() };
+  const notes = [prompt.ANSWER_NOTE, prompt.NO_ANSWER_NOTE, prompt.ALREADY_SENT_NOTE, ...Object.values(prompt.NOT_SENT_NOTES), prompt.RECAP_NOTE, prompt.HOLD_NOTE, prompt.GOODBYE_NOTE, prompt.GOODBYE_SAID_NOTE];
+  for (const text of [...notes, ...prompt.callerTools(job).map((t) => t.description ?? "")]) assert.doesNotMatch(text, /["“][A-Za-z][^"”]* [^"”]*["”]/);
+  const text = prompt.callerInstructions(job);
+  assert.doesNotMatch(text, /let me check on that/);
+  assert.match(text, /A bare "okay" hands it back to you: take the request a step further/);
+  assert.match(text, /These show the manner only\. NEVER reuse their lines:/);
+  assert.match(text, /NEVER say the same sentence twice in a call/);
+});
+
+test("the caller's prompt stays at most half as long as the one it replaced", async () => {
+  const { callerInstructions } = await import("../src/prompt.ts");
+  const table = JSON.parse(readFileSync(new URL("../docs/briefs/table.json", import.meta.url), "utf8"));
+  assert.ok(callerInstructions({ agentName: "Alex", principal: "Robin", principalGiven: true, brief: table }).length <= 4068);
 });
 
 test("a wait that the agent chose isn't cut short when its transcript ends after the tool call", async () => {

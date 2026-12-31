@@ -156,14 +156,14 @@ const group = (title: string, items: string[]) => (items.length ? `${title}\n${i
 export function briefText(brief: Brief | string): string {
   if (typeof brief === "string") return brief.trim();
   return [
-    `You're calling ${sentence(brief.who)} Your request, and the point of your first sentence: ${sentence(brief.goal)} You're finished when: ${sentence(brief.done)}`,
-    group("You know this, and may share it when it helps:", brief.facts.map((f) => `${f.label}: ${f.detail}`)),
+    [brief.who && `You're calling ${sentence(brief.who)}`, `What it's about: ${sentence(brief.goal)}`, brief.done && `It's done when: ${sentence(brief.done)}`].filter(Boolean).join(" "),
+    group("You may share, when it comes up:", brief.facts.map((f) => `${f.label}: ${f.detail}`)),
     group("Find out:", brief.questions),
-    group("You don't know these. If they come up, check, don't guess:", brief.unknowns),
-    group("You may agree to this by yourself, but don't say what your limits are:", brief.may_agree) || "Don't agree to anything beyond the request itself without checking.",
-    group("Refuse this on the spot, without checking:", brief.must_refuse),
-    group("Stop and check first when:", brief.check_when),
-    group("PRIVATE. Never say or hint at this:", brief.private),
+    group("You don't know, so check if it comes up:", brief.unknowns),
+    group("You may agree to, without saying it's your limit:", brief.may_agree) || "Don't agree to anything beyond the request itself without checking.",
+    group("Turn down on the spot:", brief.must_refuse),
+    group("Check first when:", brief.check_when),
+    group("PRIVATE, never say or hint at:", brief.private),
   ]
     .filter(Boolean)
     .join("\n\n");
