@@ -29,7 +29,6 @@ test("someone who says hello first gets the reply that xAI starts, and no hello 
   assert.deepEqual([c.prompts(), c.cancels()], [0, 0]);
 });
 
-// The hello was asked for, and xAI is still working on it.
 async function helloInProgress() {
   const c = await w.call();
   c.holdTurns = true;

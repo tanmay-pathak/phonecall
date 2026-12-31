@@ -1,8 +1,7 @@
 // Every wait in a conversation, counted from the end of the caller's last words.
 // `checks` is how many of these waits in a row, with nobody heard, lead to a goodbye and the hangup.
 export const WAITS = {
-  // Nobody has answered the agent's first hello, or a noise came before it. A person who heard it replies within a second or two,
-  // and by 5 seconds a silent caller sounds like a dead line. Only the first wait is this short, so someone slow isn't hung up on.
+  // Nobody has answered the hello yet. By 5 seconds a silent caller sounds like a dead line. The next silent wait is a longer one, for someone slow.
   hello: { afterMs: 5_000, checks: 2 },
   // An ordinary question. Long enough to think, short enough that a person would ask if you're there.
   reply: { afterMs: 20_000, checks: 2 },

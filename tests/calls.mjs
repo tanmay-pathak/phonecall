@@ -103,7 +103,6 @@ export async function quiet(c, kind) {
 
 export const answerQ1 = (c, answer = "Yes") => w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer });
 
-// Returns once the Worker knows that they are talking.
 export async function startTalking(c) {
   c.voice({ type: "input_audio_buffer.speech_started" });
   await settled(c);

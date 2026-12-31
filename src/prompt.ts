@@ -26,7 +26,6 @@ export function silenceNote(wait: Wait, last: boolean): SilenceNote {
   return { if_person: "Say hello again, short and friendly, in words you haven't used yet. Nothing else.", if_recording: "Call stay_quiet with recording, without a word." };
 }
 
-// All that the agent has to go on for the turn in which it speaks first, when nobody has said anything yet.
 export const HELLO_INSTRUCTIONS = "You're on the phone, and someone just picked up. Say a warm, casual hello of two or three words, in English, and stop. Use words you haven't said yet. No name, no reason for calling, no question. NEVER claim to be human.";
 
 // It stays in the conversation, so it also has to be right once they have spoken.

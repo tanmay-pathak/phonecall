@@ -88,7 +88,7 @@ const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " "
 
 const listsChoices = (text: string) => /\b(press|dial|enter)\b|\b(say|saying) \W*\w+\W* (for|to)\b/i.test(text);
 
-// "This call may be recorded" or "I'll transfer you", but not a menu, an offer to transfer or a line that is about to end.
+// "This call may be recorded" or "I'll transfer you", but not a menu, a question or a line that is about to end.
 function putsThrough(text: string) {
   if (listsChoices(text) || /\?\s*$|\b(good)?bye\b|\bclosed\b|\bunavailable\b|\bnot available\b|\bleave (a|your) message\b/i.test(text)) return false;
   return /\b(may|will|is|are|being) (be )?(being )?(recorded|monitored)\b|\b(transfer|connect|transferring|connecting) (you|your call)\b|\bput(ting)? you through\b|\b(stay|remain) on the line\b|\bplease (hold|wait) (while|for)\b/i.test(text);
@@ -156,7 +156,7 @@ export class CallJob extends DurableObject<Env> {
   opened = false;
   // When a keypress or a transfer notice last meant that the call is being put through. Null once anything else is heard.
   putThroughAt: number | null = null;
-  // A menu listed choices, and the agent hasn't pressed a key or had its look at the whole menu since.
+  // A menu listed choices, and the agent hasn't spoken, pressed a key or been asked for its choice since.
   menuHeard = false;
   quietTimer: ReturnType<typeof setTimeout> | null = null;
   simTimer: ReturnType<typeof setTimeout> | null = null;
@@ -942,7 +942,7 @@ export class CallJob extends DurableObject<Env> {
         break;
       case "error":
         this.emit("error", { message: e.error?.message ?? JSON.stringify(e).slice(0, 300) });
-        // If xAI refused the hello's own instructions, the note still asks for one.
+        // xAI may have refused the hello's own instructions. The note still asks for one.
         if (this.helloPending && !this.turnUnused) {
           this.helloPending = false;
           this.respond();
