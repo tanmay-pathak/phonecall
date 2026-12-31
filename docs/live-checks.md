@@ -9,7 +9,7 @@ Every check here, simulated or real, is a live call that costs money. None of th
 1. Deploy the Worker while no call is live, and install the CLI as the [README](../README.md#quick-start) describes.
 2. Check that setup created a simulator number. Without one, a simulated call fails with an error about `SIM_NUMBER`.
 
-The brief is prepared by a text model, and `--check` does that too. It dials nobody, but it makes one paid request.
+The brief is prepared by a text model, and `--check` does that too. It dials nobody, but it makes a paid request, unless the brief is an object that is already complete. Many of the files in `docs/briefs/` are, so use a plain text to check the model.
 
 In the output, `agent:` is the caller and `them:` is the other side. A line that starts with `· staying quiet` means the caller chose to say nothing. A line that starts with `# pressed` shows a keypress.
 
@@ -35,7 +35,7 @@ Expected:
 - For `table.json`, every limit is there word for word.
 - "What it's about" starts with a verb, never with "I'd like to" or "They want to".
 - No unknown asks for something that you sent, and no shared detail only repeats what the call is about.
-- It usually takes 1 to 3 seconds and never over 8, and there is no warning about preparing the brief.
+- It usually takes 1 to 3 seconds and never over 10, and there is no warning about preparing the brief.
 
 ## Simulated calls
 

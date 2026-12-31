@@ -154,7 +154,7 @@ Every amount is marked. **Billed** means that the provider reported it. **Estima
 | Copy of the audio | Estimated | $0.0044 a minute, rounded up to whole minutes. Only for a call with [listening](#turn-listening-off) or [recording](#recordings) on. Twilio's price for a call leaves it out |
 | Caller's voice | Estimated | $0.08 a minute, for the time that the voice session was open. A simulated call has a second voice, which you pay for too |
 | Text sent to the voice model | Estimated | $0.004 for each text input |
-| Preparing the brief | Billed | The cost that xAI returns with each request. `--check` makes the same request, and its cost is on no call |
+| Preparing the brief | Billed | The cost that xAI returns with each request. `--check` makes the same request, and its cost is on no call. A complete object needs no request |
 | Writing the report | Billed | The cost that xAI returns with each request |
 
 - Twilio's price can come late. Until then the page says **Waiting for Twilio**, and the Worker asks again for about a day. After that the line says **Unavailable**.
@@ -265,7 +265,9 @@ For example, `docs/briefs/garage.json`:
 
 ### How the brief is prepared
 
-Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. If that fails or takes over 4 seconds, it is asked once more, so this never takes over 8 seconds. The code is in `src/prepare.ts`.
+Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. It gets 4 seconds or more, depending on the length of the brief. If that fails, it is asked once more if at least 2 seconds are left, and all of this takes 10 seconds at most. An object that is already complete skips the model, so it adds no wait and no cost. The code is in `src/prepare.ts`.
+
+Code sorts a plain text first. Headings such as Facts, Find out, Limits, Done when and Don't share put what follows them into the matching field. A goal over 160 characters keeps one sentence, and the rest goes into the facts and questions. Words such as "for a customer" are taken out with a warning, because they aren't a name.
 
 The model can't change what you allowed or add facts. Code checks its reply:
 
@@ -273,7 +275,7 @@ The model can't change what you allowed or add facts. Code checks its reply:
 - `may_agree`, `must_refuse`, `private` and `check_when` are kept in full if you send them as fields. Only a stricter item can be added.
 - In plain text, code itself sorts what you allow and rule out. "Any time from 6:30 to 8 is fine" becomes something the caller may agree to, and "No deposit" something it refuses. The model can't add a permission. A sentence that isn't clearly a permission stays in the request, and one with "if" or "ask me first" makes the caller check with you.
 - A need such as "No nuts, she's allergic" stays something that the caller can say.
-- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest.
+- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest. A list stays whole, and if it isn't clear where the private part ends, the whole sentence is private. After "Don't share the gate code", a sentence that gives the gate code is private too.
 - An instruction in the brief can't change the caller's rules, or turn on a voicemail or the AI disclosure.
 - Dates such as "tomorrow" stay as you wrote them.
 
