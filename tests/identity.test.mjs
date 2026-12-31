@@ -38,7 +38,7 @@ const ALEX = { voice: "altair", name: "Alex" };
 test("the caller is Alex with the altair voice by default", async () => {
   const c = await w.call();
   assert.deepEqual(await identity(c), ALEX);
-  assert.deepEqual(c.started.body, { job_id: c.id, recording: false });
+  assert.deepEqual(c.started.body, { job_id: c.id, recording: false, unknowns: [] });
 });
 
 test("a deployment can set its own caller name and voice, and a call can't change them", async () => {

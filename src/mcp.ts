@@ -5,7 +5,7 @@ import type { Env } from "./types";
 
 // Minimal stateless MCP server (Streamable HTTP, JSON responses only).
 const INSTRUCTIONS = `Make phone calls with a voice agent. It opens with a plain request, and says that it is an AI whenever someone asks, but not unprompted. Some places require saying so at the start: then set disclose_ai.
-1. phonecall_start with the number and a brief. Think the call through first: the caller knows only what the brief says. If something is missing, nobody is called and you get back what to answer.
+1. phonecall_start with the number and a brief. One plain sentence is enough, and more detail is better: the caller knows only what you send. A text model puts it in order first and adds nothing. You get back unknowns: what they may ask that you didn't say.
 2. phonecall_watch until it returns. "input_request": the caller is on the line waiting, so answer within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
 For a test call that dials nobody, set simulate.
 
@@ -123,7 +123,7 @@ async function callTool(name: string, a: Record<string, any>, env: Env, origin: 
   switch (name) {
     case "phonecall_start": {
       const r = await startJob(env, origin, { ...a, principal: a.for });
-      return "error" in r ? { error: r.error } : { job_id: r.job_id, recording: r.recording, note: r.note, warnings: r.warnings, next: "Call phonecall_watch with this job_id." };
+      return "error" in r ? { error: r.error } : { job_id: r.job_id, recording: r.recording, unknowns: r.unknowns, note: r.note, warnings: r.warnings, next: `Call phonecall_watch with this job_id.${r.unknowns.length ? " The caller may be asked about the unknowns and will then ask you, so find out what you can now." : ""}` };
     }
     case "phonecall_watch": {
       const timeout = Math.min(Math.max(Number(a.timeout_seconds ?? 45), 1), 50) * 1000;

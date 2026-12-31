@@ -34,6 +34,8 @@ async function cli(args, input) {
 // Everything that a call leaves behind: dial requests, listed jobs and reserved minutes.
 const traces = async () => ({ dials: w.dials, jobs: (await w.api("GET", "/jobs?limit=100")).body.length, minutes: (await w.registry.reservations()).length });
 
+const EMPTY = Object.fromEntries(NAMES.map((name) => [name, ["who", "goal", "done"].includes(name) ? "" : []]));
+
 const GARAGE = brief({
   who: "Pine Street Drywall, a drywall contractor",
   goal: "I'm after a rough price to insulate and drywall a garage.",
@@ -47,17 +49,23 @@ const GARAGE = brief({
 
 // ---- The validator ----
 
-test("every missing field is reported at once, as a question", () => {
-  const { problems } = parseBrief({});
-  assert.deepEqual(problems.map((p) => p.split(":")[0]), NAMES);
-  for (const p of problems) assert.match(p, /\?/);
-  assert.match(problems[5], /^unknowns: what might they ask that you don't know\? Ask the person you're calling for\. Send an empty list/);
+test("a missing field is no longer an error, and a call that says nothing about its purpose is refused with a question", () => {
+  for (const some of ["Book a table for two on Friday.", { goal: "Book a table." }, { done: "They said when they close." }, { questions: ["When do you close?"] }]) assert.ok(parseBrief(some).brief.goal, JSON.stringify(some));
+  for (const nothing of [undefined, null, 5, [], "", "  ", "hello", "TBD", {}, brief({ goal: "", done: "" }), { who: "Corner Kitchen" }, { private: ["The budget"] }, BRIEF_GUIDE.template]) assert.match(parseBrief(nothing).problems.join(), /^brief: what is the call for\?/, JSON.stringify(nothing));
 });
 
-test("an empty list means none, but the unfilled template and placeholder text are refused", () => {
+test("text becomes the purpose as it was sent, apart from what it says to keep quiet", () => {
+  assert.deepEqual(parseBrief("Book a table for two at Corner Kitchen on Friday at 7").brief, { ...EMPTY, goal: "Book a table for two at Corner Kitchen on Friday at 7" });
+  const { brief: cake } = parseBrief("Order a birthday cake for Saturday.\nOur budget is 60 dollars, don't tell them that.");
+  assert.deepEqual([cake.goal, cake.private], ["Order a birthday cake for Saturday.", ["Our budget is 60 dollars, don't tell them that."]]);
+});
+
+test("wrong types and unknown fields are all reported at once, and an empty list means none", () => {
   assert.deepEqual(parseBrief(brief()).warnings, []);
-  assert.equal(parseBrief(BRIEF_GUIDE.template).problems.length, NAMES.length);
-  assert.equal(parseBrief(brief({ goal: "TBD", unknowns: [" "], facts: [{ label: "Size" }], extra: "x" })).problems.length, 4);
+  const { problems } = parseBrief(brief({ goal: 5, unknowns: "allergies", facts: [{ detail: "large" }], may_agree: [3], extra: "x" }));
+  assert.deepEqual(problems.map((p) => p.split(/[:,]/)[0]).sort(), ["extra", "facts", "goal", "may_agree", "unknowns"]);
+  // A fact without its detail is something that isn't known.
+  assert.deepEqual(parseBrief({ goal: "Fix a bike.", facts: [{ label: "Model", detail: "TBD" }] }).brief.unknowns, ["Model"]);
   assert.ok(parseBrief(brief({ facts: [{ label: "Allergies", detail: "none" }] })).brief);
 });
 
@@ -92,24 +100,25 @@ test("every example brief is complete, and the docs name only files that exist",
 
 // ---- Refused requests ----
 
-test("an incomplete or free-text brief places no call, reserves nothing and creates no job, over HTTP, MCP and the CLI", async () => {
+test("a brief that can't be understood places no call, reserves nothing, asks no model and creates no job, over HTTP, MCP and the CLI", async () => {
   const start = await traces();
-  const { goal: _goal, unknowns: _unknowns, ...rest } = brief();
-  for (const [bad, expected] of [[rest, /- goal: why[^]*- unknowns: what might/], ["Order a pizza.", /free-text brief is no longer accepted.*GET \/brief/]]) {
+  const asked = w.preparing.requests.length;
+  for (const [bad, expected] of [[{ who: "Corner Kitchen" }, /what is the call for\?/], ["hello", /what is the call for\?/], [brief({ goal: 5, extra: "x" }), /- extra:[^]*- goal: send this as text/]]) {
     const http = await w.api("POST", "/jobs", { to: TO, brief: bad });
     assert.equal(http.status, 400);
     assert.match(http.body.error, expected);
     assert.equal((await w.mcp("phonecall_start", { to: TO, brief: bad })).error, http.body.error);
-    const run = await cli(["call", TO, "--brief-file", briefFile(JSON.stringify(bad))]);
+    const run = await cli(["call", TO, ...(typeof bad === "string" ? ["--brief", bad] : ["--brief-file", briefFile(bad)])]);
     assert.equal(run.code, 1);
     assert.match(run.stderr, expected);
   }
   assert.equal((await w.api("POST", "/jobs", null)).status, 400);
   assert.deepEqual(await traces(), start);
+  assert.equal(w.preparing.requests.length, asked);
 });
 
 test("problems outside the brief are listed together with it", async () => {
-  const { body } = await w.api("POST", "/jobs", { to: "911", brief: brief({ who: "" }), listen: "yes" });
+  const { body } = await w.api("POST", "/jobs", { to: "911", brief: brief({ who: 5 }), listen: "yes" });
   assert.match(body.error, /3 points[^]*- who:[^]*- listen must be/);
 });
 
@@ -144,11 +153,22 @@ test("the CLI takes the brief from a file or stdin", async () => {
   }
 });
 
-test("--brief, a missing brief and broken JSON each point to the new format", async () => {
-  for (const [args, input] of [[["--brief", "Order a pizza."]], [[]], [[], "Order a pizza."]]) {
+test("the CLI takes plain text too, as --brief, from a file or piped in", async () => {
+  const TEXT = "Order a large pepperoni pizza for pickup.";
+  for (const [args, input] of [[["--brief", TEXT]], [["--brief-file", briefFile(TEXT)]], [[], TEXT]]) {
+    const c = w.expectCall();
+    const run = await cli(["call", TO, ...args], input);
+    assert.equal(run.code, 0, run.stderr);
+    const { original, brief: read } = await c.stub.storedJob();
+    assert.deepEqual([JSON.parse(run.stdout).job_id, original.trim(), read.goal], [c.id, TEXT, TEXT]);
+  }
+});
+
+test("a missing brief, two briefs and broken JSON are each explained", async () => {
+  for (const [args, input, expected] of [[[], undefined, /a brief is required\. Say what the call is for/], [["--brief", "Order a pizza.", "--brief-file", "x.json"], undefined, /not both/], [[], '{"goal": ', /looks like JSON but isn't valid/]]) {
     const run = await cli(["call", TO, ...args], input);
     assert.equal(run.code, 1);
-    assert.match(run.stderr, /phonecall brief > call\.json/);
+    assert.match(run.stderr, expected);
   }
 });
 
@@ -167,8 +187,9 @@ test("phonecall brief prints a template to stdout and its explanation to stderr,
 test("MCP clients get the fields, the checklists and the guidance", async () => {
   const rpc = async (method) => (await w.api("POST", "/mcp", { jsonrpc: "2.0", id: 1, method })).body.result;
   const { inputSchema } = (await rpc("tools/list")).tools.find((t) => t.name === "phonecall_start");
-  assert.deepEqual(inputSchema.properties.brief.required, NAMES);
-  assert.match((await rpc("initialize")).instructions, /BEFORE dialing[^]*Bookings: name, party size/);
+  assert.deepEqual(inputSchema.properties.brief.type, ["string", "object"]);
+  assert.deepEqual([Object.keys(inputSchema.properties.brief.properties), inputSchema.properties.brief.required], [NAMES, undefined]);
+  assert.match((await rpc("initialize")).instructions, /One plain sentence is enough[^]*BEFORE dialing[^]*Bookings: name, party size/);
 });
 
 // ---- Calls from before briefs had fields ----
@@ -202,7 +223,7 @@ test("the report lists facts that the caller wasn't given, and the CLI says to c
     await c.twilio("completed");
     const { report } = await c.done();
     assert.deepEqual(report.unsupported_facts, expected);
-    assert.match(c.reportPrompt, /unsupported_facts.*neither the brief nor an answer says/);
+    assert.match(c.reportPrompt, /unsupported_facts.*neither the original brief nor an answer says/);
     const { stderr } = await cli(["report", c.id]);
     assert.equal(/check this.*may have.*Two of the walls/.test(stderr), !!expected?.length);
     assert.equal(/couldn't check whether the caller made anything up/.test(stderr), expected === null);

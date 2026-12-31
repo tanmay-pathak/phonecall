@@ -1,6 +1,8 @@
-import { briefText, parseBrief } from "./brief";
+import { briefText, type ParsedBrief, parseBrief, type SentBrief } from "./brief";
 import type { StartInput } from "./call-job";
 import { refusedNumber } from "./numbers";
+import { type Prepared, prepareBrief } from "./prepare";
+import { hidesName } from "./prompt";
 import { recordsByDefault } from "./recording";
 import type { Env, JobEvent, Voicemail } from "./types";
 
@@ -50,9 +52,10 @@ const PLACEHOLDER =
 const DESCRIPTION = /^([Aa]n?|[Ss]ome|[Oo]ne of) [a-z]/;
 
 type Refused = { error: string; status: number };
+type Read = { call: Omit<StartInput, "id" | "origin" | "brief" | "original" | "preparations">; sent: SentBrief; parsed: ParsedBrief; hiddenName: boolean };
 
 // Reads a request without starting anything, and reports everything that is wrong with it at once.
-function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { call: Omit<StartInput, "id" | "origin">; warnings: string[] } | Refused {
+function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): Read | Refused {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: "send a JSON object with a brief", status: 400 };
   const problems: string[] = [];
   const simulate = typeof input.simulate === "string" && input.simulate.trim() ? input.simulate.trim() : undefined;
@@ -65,6 +68,8 @@ function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { ca
   else if (PLACEHOLDER.test(principal) || DESCRIPTION.test(principal)) problems.push(`for: who exactly is the call for? "${principal}" isn't a name. Give their real name, or leave it out.`);
   const parsed = parseBrief(input.brief);
   if ("problems" in parsed) problems.push(...parsed.problems);
+  const hiddenName = "brief" in parsed && !!principal && parsed.brief.private.some((text) => hidesName(text, principal));
+  if (hiddenName && "brief" in parsed && names(parsed.brief, principal)) problems.push(`private: "${principal}" is also in a part that the caller may share. Is the name private or not? Keep it in one place.`);
   if (!Number.isFinite(Number(input.max_minutes ?? 10))) problems.push("max_minutes must be a number");
   for (const name of ["listen", "record", "disclose_ai"] as const) if (input[name] !== undefined && typeof input[name] !== "boolean") problems.push(`${name} must be true or false`);
   const voicemail = parseVoicemail(input);
@@ -74,7 +79,6 @@ function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { ca
   return {
     call: {
       to: simulate ? "simulated" : (input.to ?? ""),
-      brief: parsed.brief,
       principal: principal || undefined,
       maxMinutes: input.max_minutes,
       answerTimeoutSec: input.answer_timeout,
@@ -84,23 +88,40 @@ function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { ca
       listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
       record: input.record ?? recordsByDefault(env.RECORD, simulate ? null : (input.to ?? "")),
     },
-    warnings: parsed.warnings,
+    sent: input.brief as SentBrief,
+    parsed,
+    hiddenName,
   };
 }
 
-// Never touches a job or the registry, so it can't start a call or reserve minutes.
-export function checkRequest(env: Env, input: StartRequest): { brief: string; warnings: string[] } | Refused {
-  const read = readRequest(env, input, false);
-  return "error" in read ? read : { brief: briefText(read.call.brief), warnings: read.warnings };
+const names = ({ who, goal, done, facts, questions }: ParsedBrief["brief"], name: string) =>
+  ` ${[who, goal, done, ...facts.map((f) => f.detail), ...questions].join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `.includes(` ${name.toLowerCase()} `);
+
+type Ready = Extract<Prepared, { brief: unknown }> & { warnings: string[] };
+
+async function prepare(env: Env, { call, sent, parsed, hiddenName }: Read): Promise<Ready | Refused> {
+  const result = await prepareBrief(env, sent, parsed, call.principal, hiddenName);
+  if ("problem" in result) return { error: result.problem, status: 400 };
+  return { ...result, warnings: [...parsed.warnings, ...(result.prepared ? [] : ["the brief couldn't be prepared, so the caller reads it as you sent it"])] };
 }
 
-export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; recording: boolean; note?: string; warnings?: string[] } | Refused> {
+// Never touches a job or the registry, so it can't start a call or reserve minutes.
+export async function checkRequest(env: Env, input: StartRequest): Promise<{ brief: string; unknowns: string[]; warnings: string[] } | Refused> {
+  const read = readRequest(env, input, false);
+  if ("error" in read) return read;
+  const ready = await prepare(env, read);
+  return "error" in ready ? ready : { brief: briefText(ready.brief), unknowns: ready.brief.unknowns, warnings: ready.warnings };
+}
+
+export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; recording: boolean; unknowns: string[]; note?: string; warnings?: string[] } | Refused> {
   const read = readRequest(env, input, true);
   if ("error" in read) return read;
+  const ready = await prepare(env, read);
+  if ("error" in ready) return ready;
   const id = `job_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const result = await job(env, id).start({ id, origin, ...read.call });
+  const result = await job(env, id).start({ id, origin, ...read.call, brief: ready.brief, original: read.sent, preparations: ready.attempts });
   if ("error" in result) return { error: result.error, status: result.status ?? 502 };
-  return { job_id: id, recording: result.recording, note: ignoredNote(input), ...(read.warnings.length && { warnings: read.warnings }) };
+  return { job_id: id, recording: result.recording, unknowns: ready.brief.unknowns, note: ignoredNote(input), ...(ready.warnings.length && { warnings: ready.warnings }) };
 }
 
 // Waits until the agent has a question, the call is over, or the deadline passes.

@@ -1,5 +1,5 @@
 import { countdown, listening, outcomeText } from "./call-text.js";
-import { briefParts } from "./brief-view.js";
+import { briefParts, originalPart } from "./brief-view.js";
 import { h, setText } from "./dom.js";
 import { hangupButton } from "./hangup.js";
 
@@ -217,7 +217,7 @@ export function briefControl({ state }, open) {
     // It never changes during a call.
     if (state.call && !text.childNodes.length) {
       text.append(...briefParts(state.call.brief));
-      all.append(...briefParts(state.call.brief));
+      all.append(...briefParts(state.call.brief), ...originalPart(state.call.original));
     }
     const asking = !state.over && [...state.questions.values()].some((q) => q.status !== "answered");
     if (asking !== details.hidden) {

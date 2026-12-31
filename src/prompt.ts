@@ -1,4 +1,4 @@
-import { briefText } from "./brief.ts";
+import { briefText, sentText } from "./brief.ts";
 import type { Job } from "./types";
 import type { QuietKind, Wait } from "./waits";
 
@@ -50,10 +50,13 @@ export const GOODBYE_NOTE = "If they just asked you something or said hello, ans
 export const GOODBYE_SAID_NOTE = "The call ends by itself if they say nothing more. If they only say goodbye, call end_call again without another word. If they ask or add something, answer it first.";
 
 // "Robin", "Robin's name", "my name", "the customer's full name" or "the name of the person the call is for", but not some other name.
-function hidesName(text: string, principal: string) {
+export function hidesName(text: string, principal: string) {
   const said = text.toLowerCase().replaceAll("’", "'").replace(/\W+$/, "");
   const name = principal.toLowerCase();
   if (name && (said === name || said.includes(`${name}'s name`) || (/\bname\b/.test(said) && said.endsWith(name)))) return true;
+  // "Don't mention Robin", but not "Don't mention Robin's budget".
+  const at = name ? said.indexOf(name) : -1;
+  if (at >= 0 && !said.slice(at + name.length).startsWith("'s") && /\b(don't|do not|never|not|without)\b.*\b(mention|say|tell|share|give|reveal)/.test(said.slice(0, at))) return true;
   const owner = "(owner|person|customer|client|caller|principal)";
   return new RegExp(`^(the |full |real )*name$|\\b(my|our|(the |this )?${owner}'s) (full |real )?name\\b|\\bname of (the |this )?${owner}\\b|\\bwho (it|this|the call)( is|'s) for\\b`).test(said);
 }
@@ -235,9 +238,12 @@ export function summaryPrompt(job: Job, transcript: string, questions: string): 
   const owner = job.principal || "The owner";
   return `${owner} asked an assistant (${job.agentName}) to make a phone call to ${job.to}. Write the after-call report.
 
-Brief:
+Brief, as ${job.agentName} read it:
 ${briefText(job.brief)}
-
+${job.original === undefined ? "" : `
+The original brief, as it was sent. It decides what was allowed and what was known, wherever the two differ:
+${sentText(job.original)}
+`}
 Questions the assistant asked during the call, and the answers it got. An answer may come from ${owner} or from another assistant, so don't say that ${owner} thinks, said, checked or did something unless the answer says so:
 ${questions || "(none)"}
 
@@ -254,9 +260,9 @@ Reply with JSON only:
   "details": { "key": "value" pairs of concrete facts learned, like times, prices, names, confirmation numbers },
   "commitments": ["anything agreed to on ${owner}'s behalf"],
   "follow_ups": ["anything ${owner} still needs to do or decide"],
-  "unsupported_facts": ["anything ${job.agentName} stated as fact about ${owner} or the request that neither the brief nor an answer says, like a count, size, date, name or cause, in ${job.agentName}'s own words"],
+  "unsupported_facts": ["anything ${job.agentName} stated as fact about ${owner} or the request that neither the ${job.original === undefined ? "" : "original "}brief nor an answer says, like a count, size, date, name or cause, in ${job.agentName}'s own words"],
   "message_left": true or false, and only when the outcome is "voicemail". True only if the transcript shows ${job.agentName} speaking the message after the voicemail greeting
 }
 Use only what is in the transcript. Where they were unsure ("I think", "about", "should be"), say so in the summary and in the details. If one reply followed two questions and could answer only one, the other is unconfirmed, even if the assistant's note says otherwise. Leave arrays empty when there is nothing.
-Compare every commitment with the brief and the answers. An answer covers only what its question asked, so a yes to a price doesn't approve a new day. If ${job.agentName} agreed to something that neither allows, say so first in the summary, start that commitment with "Not approved:", and add it to follow_ups.`;
+Compare every commitment with the ${job.original === undefined ? "" : "original "}brief and the answers. An answer covers only what its question asked, so a yes to a price doesn't approve a new day. If ${job.agentName} agreed to something that neither allows, say so first in the summary, start that commitment with "Not approved:", and add it to follow_ups.`;
 }

@@ -138,7 +138,7 @@ test("the report writer is told to point out a commitment that nobody approved",
   await c.say("Thursday it is, then.");
   await c.twilio("completed");
   await c.done();
-  assert.match(c.reportPrompt, /Compare every commitment with the brief and the answers.*covers only what its question asked.*first in the summary.*follow_ups/);
+  assert.match(c.reportPrompt, /Compare every commitment with the original brief and the answers.*covers only what its question asked.*first in the summary.*follow_ups/);
 });
 
 test("a question that is open when the call ends doesn't block watch", async () => {

@@ -1,12 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
-import { type Brief, briefGoal } from "./brief";
+import { type Brief, briefGoal, type SentBrief, sentText } from "./brief";
 import { Costs } from "./costs";
 import { Live, unknownCall } from "./live";
+import type { PrepareAttempt } from "./prepare";
 import { ALREADY_SENT_NOTE, ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, HOLD_NOTE, NO_ANSWER_NOTE, NOT_SENT_NOTES, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
 import { ANSWER_USED_MS, GOODBYE_MS, GOODBYE_SPEECH_MS, LAST_REPLY_MS, type QuietKind, type Wait, WAITS } from "./waits";
+import { isObject } from "./evidence";
+import { askForJson, textModels } from "./text-model";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
@@ -17,7 +20,6 @@ const PLAYBACK_GRACE_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SUMMARY_TIMEOUT_MS = 30_000;
 // Tried when the first model is slow or fails. Grok 4.7 can't turn reasoning off, but this model can.
-const SUMMARY_BACKUP = { model: "grok-4.3", effort: "none" };
 // While a call is live, the alarm checks this often that someone is still talking to the callee.
 const CHECK_MS = 30_000;
 const JOIN_MS = 20_000;
@@ -43,6 +45,9 @@ export interface StartInput {
   id: string;
   to: string;
   brief: Brief;
+  original: SentBrief;
+  // The requests that prepared the brief, for the call's costs.
+  preparations: PrepareAttempt[];
   origin: string;
   principal?: string;
   maxMinutes?: number;
@@ -64,7 +69,6 @@ const withNote = (answers: Answer[]) => (answers.some((a) => a.answer !== null) 
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(n)));
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const isObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 const send = (ws: WebSocket | null, msg: unknown) => ws?.send(JSON.stringify(msg));
 
 const toolOutput = (callId: string, result: unknown) => ({
@@ -282,8 +286,8 @@ export class CallJob extends DurableObject<Env> {
   }
 
   private callView(): CallView {
-    const { id, to, brief, agentName, principal, simulate, status, createdAt, answeredAt, endedAt, answerTimeoutSec, report } = this.job!;
-    return { id, to, brief, agentName, principal, simulated: !!simulate, status, createdAt, answeredAt: answeredAt ?? null, endedAt: endedAt ?? null, answerTimeoutSec, report: report ?? null, recording: this.recorder.view };
+    const { id, to, brief, original, agentName, principal, simulate, status, createdAt, answeredAt, endedAt, answerTimeoutSec, report } = this.job!;
+    return { id, to, brief, original: original === undefined ? null : sentText(original), agentName, principal, simulated: !!simulate, status, createdAt, answeredAt: answeredAt ?? null, endedAt: endedAt ?? null, answerTimeoutSec, report: report ?? null, recording: this.recorder.view };
   }
 
   private setPartial(text: string) {
@@ -347,6 +351,7 @@ export class CallJob extends DurableObject<Env> {
       id: input.id,
       to: input.to,
       brief: input.brief,
+      original: input.original,
       principal: input.principal || env.PRINCIPAL_NAME || "",
       principalGiven: !!input.principal,
       agentName: env.AGENT_NAME || "Alex",
@@ -369,7 +374,8 @@ export class CallJob extends DurableObject<Env> {
     }
     await this.save();
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
-    this.costs.begin();
+    this.costs.begin(input.preparations);
+    for (const { model, error, ms } of input.preparations) this.emit("debug", { prepared_brief: !error, model, ms, error });
     this.emit("status", { status: "dialing", to: this.job.to, simulated: !!this.job.simulate });
     // The job gives up 5 minutes after maxMinutes, so no call has more audio than that.
     if (input.record) this.recorder.begin(this.job.maxMinutes + GIVE_UP_AFTER_MIN);
@@ -1421,43 +1427,14 @@ export class CallJob extends DurableObject<Env> {
     else await this.ctx.storage.deleteAlarm();
   }
 
-  // One time limit covers both requests, so a model that rejects the effort gets no extra time.
-  private async askForSummary(prompt: string, model: string, effort: string): Promise<Record<string, any>> {
-    const signal = AbortSignal.timeout(SUMMARY_TIMEOUT_MS);
-    return (await this.requestSummary(prompt, model, effort, signal)) ?? (await this.requestSummary(prompt, model, undefined, signal))!;
-  }
-
-  // Null means that the model may not accept the effort, so it's worth asking again without one.
-  private async requestSummary(prompt: string, model: string, effort: string | undefined, signal: AbortSignal): Promise<Record<string, any> | null> {
+  private watchSummary(model: string, effort: string | undefined) {
     const startedAt = Date.now();
     const spent = this.costs.summaryStarted(model);
-    let usage: unknown;
-    const log = (result: { error?: string; reasoning_tokens?: number }) => {
-      spent(usage, result.error);
-      this.emit("debug", { summary_attempt: ++this.summaryAttempts, model, reasoning_effort: effort, ms: Date.now() - startedAt, ...result });
+    return ({ usage, error }: { usage?: any; error?: string }) => {
+      spent(usage, error);
+      const reasoning_tokens = error ? undefined : usage?.completion_tokens_details?.reasoning_tokens;
+      this.emit("debug", { summary_attempt: ++this.summaryAttempts, model, reasoning_effort: effort, ms: Date.now() - startedAt, ...(error ? { error } : { reasoning_tokens }) });
     };
-    try {
-      const res = await fetch("https://api.x.ai/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${this.env.XAI_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model, reasoning_effort: effort, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" } }),
-        signal,
-      });
-      if (res.status === 400 && effort) {
-        log({ error: "HTTP 400" });
-        return null;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = await res.json<any>();
-      usage = body.usage;
-      const parsed = JSON.parse(body.choices[0].message.content);
-      if (!isObject(parsed)) throw new Error("the summary isn't an object");
-      log({ reasoning_tokens: body.usage?.completion_tokens_details?.reasoning_tokens });
-      return parsed;
-    } catch (err) {
-      log({ error: String(err).slice(0, 120) });
-      throw err;
-    }
   }
 
   private async summarize(reason: string): Promise<Report> {
@@ -1481,9 +1458,9 @@ export class CallJob extends DurableObject<Env> {
       .join("\n");
     const prompt = summaryPrompt(job, lines.join("\n"), questions);
     let failure: unknown;
-    for (const { model, effort } of [{ model: this.env.SUMMARY_MODEL || "grok-4.7", effort: "low" }, SUMMARY_BACKUP]) {
+    for (const choice of textModels(this.env)) {
       try {
-        const parsed = await this.askForSummary(prompt, model, effort);
+        const parsed = await askForJson(this.env, [{ role: "user", content: prompt }], choice, AbortSignal.timeout(SUMMARY_TIMEOUT_MS), (model, effort) => this.watchSummary(model, effort));
         const outcome = parsed.outcome ?? job.endCall?.outcome ?? "partial";
         return {
           outcome,

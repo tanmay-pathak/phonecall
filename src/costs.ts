@@ -24,6 +24,8 @@ interface Saved {
   sessions: (Span & { role: Role; textInputs: number })[];
   stream: Span | null;
   summaries: Attempt[];
+  // Missing in calls from before briefs were prepared.
+  preparations?: Attempt[];
   parent: Price;
   // The legs that the call opened. Null until Twilio has listed them.
   children: Price[] | null;
@@ -62,9 +64,9 @@ export class Costs {
 
   // ---- During the call ----
 
-  begin() {
+  begin(preparations: { model: string; usage?: unknown; error?: string }[]) {
     this.safely("start", () => {
-      this.saved = { older: false, sessions: [], stream: null, summaries: [], parent: null, children: null, lookups: 0, lookupAt: null, published: false };
+      this.saved = { older: false, sessions: [], stream: null, summaries: [], preparations: preparations.map(({ model, usage, error }) => ({ model, ...charged(usage, error) })), parent: null, children: null, lookups: 0, lookupAt: null, published: false };
       this.store();
     });
   }
@@ -103,13 +105,7 @@ export class Costs {
   summaryStarted(model: string): (usage: unknown, error?: string) => void {
     const attempt: Attempt = { model, micros: null, problem: "unfinished" };
     this.change("start a summary", (s) => s.summaries.push(attempt));
-    return (usage, error) =>
-      this.change("end a summary", () => {
-        const ticks = (usage as { cost_in_usd_ticks?: unknown } | undefined)?.cost_in_usd_ticks;
-        const reported = typeof ticks === "number" && Number.isFinite(ticks) && ticks >= 0;
-        attempt.micros = reported ? Math.round(ticks / TICKS_PER_MICRO) : null;
-        attempt.problem = reported ? null : /timeout|timed out/i.test(error ?? "") ? "timeout" : "unreported";
-      });
+    return (usage, error) => this.change("end a summary", () => Object.assign(attempt, charged(usage, error)));
   }
 
   // Safe to call again when the ending is resumed.
@@ -310,8 +306,22 @@ const PROBLEMS = {
   unreported: "xAI reported no cost for this request.",
 };
 
+function charged(usage: unknown, error?: string): Pick<Attempt, "micros" | "problem"> {
+  const ticks = (usage as { cost_in_usd_ticks?: unknown } | undefined)?.cost_in_usd_ticks;
+  if (typeof ticks === "number" && Number.isFinite(ticks) && ticks >= 0) return { micros: Math.round(ticks / TICKS_PER_MICRO), problem: null };
+  return { micros: null, problem: /timeout|timed out/i.test(error ?? "") ? "timeout" : "unreported" };
+}
+
+function attemptLines(title: string, attempts: Attempt[], older: boolean): CostLine[] {
+  return attempts.map(({ model, micros, problem }, i) => {
+    const line = { provider: "xai" as const, label: attempts.length > 1 ? `${title}, try ${i + 1}` : title };
+    if (micros !== null) return { ...line, state: "billed", micros, detail: model };
+    return { ...line, state: "unavailable", detail: older ? "Its cost wasn't saved when this call was made." : PROBLEMS[problem ?? "unreported"] };
+  });
+}
+
 function xaiLines(s: Saved): CostLine[] {
-  const lines: CostLine[] = s.sessions.map((session) => ({
+  const voice: CostLine[] = s.sessions.map((session) => ({
     provider: "xai",
     label: session.role === "agent" ? "Caller's voice" : "Test callee's voice",
     state: "estimated",
@@ -319,14 +329,9 @@ function xaiLines(s: Saved): CostLine[] {
     detail: `${clock(spanMs(session))} at ${usd(PRICES.voiceMinute)} a minute${s.older ? ", from the length of the call" : ""}.`,
   }));
   const texts = s.sessions.reduce((n, { textInputs }) => n + textInputs, 0);
-  if (texts) lines.push({ provider: "xai", label: "Text sent to the voice model", state: "estimated", micros: texts * PRICES.textInput, detail: `${plural(texts, "text input")} at ${usd(PRICES.textInput)} each.` });
-  if (s.older && s.sessions.length) lines.push({ provider: "xai", label: "Text sent to the voice model", state: "unavailable", detail: "It wasn't counted when this call was made." });
-  s.summaries.forEach(({ model, micros, problem }, i) => {
-    const line = { provider: "xai" as const, label: s.summaries.length > 1 ? `Writing the report, try ${i + 1}` : "Writing the report" };
-    if (micros !== null) lines.push({ ...line, state: "billed", micros, detail: model });
-    else lines.push({ ...line, state: "unavailable", detail: s.older ? "Its cost wasn't saved when this call was made." : PROBLEMS[problem ?? "unreported"] });
-  });
-  return lines;
+  if (texts) voice.push({ provider: "xai", label: "Text sent to the voice model", state: "estimated", micros: texts * PRICES.textInput, detail: `${plural(texts, "text input")} at ${usd(PRICES.textInput)} each.` });
+  if (s.older && s.sessions.length) voice.push({ provider: "xai", label: "Text sent to the voice model", state: "unavailable", detail: "It wasn't counted when this call was made." });
+  return [...attemptLines("Preparing the brief", s.preparations ?? [], s.older), ...voice, ...attemptLines("Writing the report", s.summaries, s.older)];
 }
 
 function sum(lines: CostLine[]): CostSum {

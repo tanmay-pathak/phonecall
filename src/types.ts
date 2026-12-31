@@ -1,4 +1,4 @@
-import type { Brief } from "./brief";
+import type { Brief, SentBrief } from "./brief";
 import type { CallJob } from "./call-job";
 import type { JobStatus, Report } from "./protocol";
 import type { Registry } from "./registry";
@@ -41,6 +41,8 @@ export interface Job {
   to: string;
   // Text in jobs from before briefs had fields.
   brief: Brief | string;
+  // The brief as it was sent, before it was prepared. Missing in jobs from before that.
+  original?: SentBrief;
   // Who the call is for. The server's default name if the call didn't say, and empty without either.
   principal: string;
   // Whether the call itself said who it is for. The caller isn't told the default name, so it can't say it.
