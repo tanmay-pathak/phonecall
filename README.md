@@ -359,6 +359,8 @@ The list in `src/area-codes.ts` comes from the North American Numbering Plan Adm
 
 Deploy between calls, because a deploy can hang up a live call.
 
+`npm run build` is for Cloudflare Workers Builds. It only runs the type check, because Wrangler does the bundling.
+
 `npm run preview` starts the web app on `http://localhost:8788` with a made-up call in progress, and prints the token to sign in with. The made-up call is in `dev/`, which is never deployed.
 
 `npm run check:browser` opens the pages in Chromium, follows a fake call, checks that its sound can be heard, and plays back a recording. It isn't part of `npm run verify`, because it needs a browser. Install one with `npx playwright-core install chromium`.
