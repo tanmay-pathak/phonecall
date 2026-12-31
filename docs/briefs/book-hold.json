@@ -1,0 +1,19 @@
+{
+  "who": "Blue Door Books, a bookshop",
+  "goal": "I'd like you to set aside a copy of Moby Dick under the name Robin.",
+  "done": "They set a copy aside.",
+  "facts": [
+    {
+      "label": "Name for the order",
+      "detail": "Robin"
+    }
+  ],
+  "questions": [],
+  "unknowns": [
+    "Hardcover or paperback"
+  ],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

@@ -1,0 +1,15 @@
+{
+  "who": "Spoke Lane Cycles, a bike shop",
+  "goal": "I'd like to know what a bike tune-up costs, and how long it takes.",
+  "done": "They gave a price and a time.",
+  "facts": [],
+  "questions": [
+    "The price",
+    "How long it takes"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

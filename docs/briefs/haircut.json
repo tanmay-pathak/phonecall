@@ -1,0 +1,19 @@
+{
+  "who": "Corner Cuts, a hair salon",
+  "goal": "I'd like to book a haircut for Friday at 3pm.",
+  "done": "They confirmed the booking.",
+  "facts": [
+    {
+      "label": "Name for the booking",
+      "detail": "Robin"
+    }
+  ],
+  "questions": [],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": [
+    "They suggest another time"
+  ]
+}

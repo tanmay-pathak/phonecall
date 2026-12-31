@@ -1,0 +1,26 @@
+{
+  "who": "Corner Kitchen, a restaurant",
+  "goal": "I'd like to book a table for two on Friday at seven.",
+  "done": "They confirmed a table and a time.",
+  "facts": [
+    {
+      "label": "Name for the booking",
+      "detail": "Robin"
+    }
+  ],
+  "questions": [],
+  "unknowns": [
+    "Any allergies",
+    "Whether it is a special occasion"
+  ],
+  "may_agree": [
+    "Any time from 6:30 to 8pm on Friday"
+  ],
+  "must_refuse": [
+    "A deposit"
+  ],
+  "private": [],
+  "check_when": [
+    "They only have another day"
+  ]
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { openSync } from "node:fs";
+import { openSync, readdirSync, readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BRIEF_GUIDE, briefText, parseBrief } from "../src/brief.ts";
@@ -79,6 +79,14 @@ test("the caller's brief leads with the goal, says not to guess unknowns, and ke
   const [shareable, secret] = text.split("PRIVATE. Never say or hint at this:");
   assert.doesNotMatch(shareable, /4,000/);
   assert.match(secret, /4,000/);
+});
+
+test("every example brief is complete, and the docs name only files that exist", () => {
+  const root = new URL("../", import.meta.url);
+  const files = readdirSync(new URL("docs/briefs/", root));
+  for (const file of files) assert.deepEqual(parseBrief(JSON.parse(readFileSync(new URL(`docs/briefs/${file}`, root), "utf8"))).warnings, [], file);
+  for (const doc of ["README.md", "docs/live-checks.md", "scripts/setup.mjs"])
+    for (const [, file] of readFileSync(new URL(doc, root), "utf8").matchAll(/docs\/briefs\/([\w-]+\.json)/g)) assert.ok(files.includes(file), `${doc}: ${file}`);
 });
 
 // ---- Refused requests ----

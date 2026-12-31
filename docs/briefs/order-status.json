@@ -1,0 +1,19 @@
+{
+  "who": "Parcel Post, a delivery company",
+  "goal": "I'd like to know when an order arrives.",
+  "done": "They said when it arrives.",
+  "facts": [
+    {
+      "label": "Order number",
+      "detail": "48213"
+    }
+  ],
+  "questions": [
+    "The delivery day"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

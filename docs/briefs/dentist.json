@@ -1,0 +1,27 @@
+{
+  "who": "Bright Smile Dental, a dentist's office",
+  "goal": "I'd like to move Robin's cleaning on Thursday at 2pm to a weekday morning next week.",
+  "done": "They confirmed a new day and time.",
+  "facts": [
+    {
+      "label": "Date of birth",
+      "detail": "March 3, 1990"
+    },
+    {
+      "label": "Callback number",
+      "detail": "415-555-0123"
+    }
+  ],
+  "questions": [
+    "Which mornings are open"
+  ],
+  "unknowns": [],
+  "may_agree": [
+    "Any weekday morning next week"
+  ],
+  "must_refuse": [],
+  "private": [],
+  "check_when": [
+    "They ask for a fee"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "who": "River Bank, a bank",
+  "goal": "I'd like to know the opening hours of the Elm Street branch.",
+  "done": "You have the opening hours.",
+  "facts": [],
+  "questions": [
+    "The opening hours of the Elm Street branch"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

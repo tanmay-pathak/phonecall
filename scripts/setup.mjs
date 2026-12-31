@@ -126,5 +126,5 @@ MCP token:  ~/.config/phonecall/token
 
 Try a simulated call (nobody is dialed):
   phonecall call --simulate "You run the counter at a busy pizza place." \\
-    --brief "Order a large pepperoni for pickup at 7pm." --watch
+    --brief-file docs/briefs/pizza.json --watch
 `);

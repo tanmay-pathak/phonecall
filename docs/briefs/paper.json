@@ -1,0 +1,15 @@
+{
+  "who": "Paper Lane Supplies, an office supplies shop",
+  "goal": "I'm after some 90 gram A4 paper, about 10 packs.",
+  "done": "They said whether it is the 90 gram kind, and whether they have at least 10 packs.",
+  "facts": [],
+  "questions": [
+    "Whether their A4 paper is the 90 gram kind",
+    "Whether they have at least 10 packs"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}
