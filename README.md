@@ -36,12 +36,11 @@ phonecall call --watch --voicemail message \
   --brief-file docs/briefs/dentist.json
 ```
 
-Then call a real number. Write your own [brief](#writing-a-brief), and check it before you dial:
+Then call a real number. Say what the [call is for](#writing-a-brief), and check it before you dial:
 
 ```sh
-phonecall brief > call.json                     # a blank brief to fill in
-phonecall call --brief-file call.json --check   # what the caller will read; nobody is dialed
-phonecall call +14155550100 --brief-file call.json --watch
+phonecall call --brief "Book a table for two at Corner Kitchen on Friday at 7. No deposit." --check   # nobody is dialed
+phonecall call +14155550100 --brief "Book a table for two at Corner Kitchen on Friday at 7. No deposit." --watch
 ```
 
 ## Use it from an agent
@@ -66,7 +65,7 @@ Other MCP clients need the same URL and an `Authorization: Bearer <token>` heade
 
 | Tool | What it does |
 | --- | --- |
-| `phonecall_start` | Starts a call from a number and a [structured brief](#writing-a-brief), and returns a `job_id` |
+| `phonecall_start` | Starts a call from a number and a [brief](#writing-a-brief). Returns a `job_id`, and the `unknowns` that they may ask about |
 | `phonecall_watch` | Waits for the next question or the end of the call |
 | `phonecall_reply` | Answers a question while the call is live |
 | `phonecall_report` | Returns the summary, the questions and the transcript |
@@ -155,10 +154,11 @@ Every amount is marked. **Billed** means that the provider reported it. **Estima
 | Copy of the audio | Estimated | $0.0044 a minute, rounded up to whole minutes. Only for a call with [listening](#turn-listening-off) or [recording](#recordings) on. Twilio's price for a call leaves it out |
 | Caller's voice | Estimated | $0.08 a minute, for the time that the voice session was open. A simulated call has a second voice, which you pay for too |
 | Text sent to the voice model | Estimated | $0.004 for each text input |
+| Preparing the brief | Billed | The cost that xAI returns with each request. `--check` makes the same request, and its cost is on no call |
 | Writing the report | Billed | The cost that xAI returns with each request |
 
 - Twilio's price can come late. Until then the page says **Waiting for Twilio**, and the Worker asks again for about a day. After that the line says **Unavailable**.
-- A request for the report that timed out has an unknown cost. A total with an unknown part says so, and leaves that part out.
+- A request for the brief or the report that timed out has an unknown cost. A total with an unknown part says so, and leaves that part out.
 - xAI's docs don't say whether silence is billed, how time is rounded, or what counts as a text input. If xAI sends usage during a call, `phonecall report` has it unchanged under `voiceUsage`. No amount uses it.
 - xAI also lists $0.01 a minute for telephony. Its docs don't say that this applies to your own number over SIP, so it isn't included.
 - Your phone number's monthly fee isn't part of a call, so it isn't included.
@@ -171,8 +171,8 @@ The list prices are in `src/prices.ts`, with their sources and the date they wer
 | Command | What it does |
 | --- | --- |
 | `phonecall brief` | Prints a blank brief, and explains each field |
-| `phonecall call <number> --brief-file call.json` | Starts a call. Add `--watch` to follow it live |
-| `phonecall call --brief-file call.json --check` | Checks a brief and prints what the caller will read. It can't start a call |
+| `phonecall call <number> --brief "…"` | Starts a call. Add `--watch` to follow it live |
+| `phonecall call --brief "…" --check` | Prepares the brief and prints what the caller would read. It can't start a call |
 | `phonecall watch <job>` | Prints progress, then exits with one JSON line: a question to answer, or the final report |
 | `phonecall reply <job> <question-id> "…"` | Answers a question |
 | `phonecall report <job>` | Shows the summary, the questions, the transcript and [what the call cost](#what-a-call-cost) |
@@ -182,7 +182,8 @@ The list prices are in `src/prices.ts`, with their sources and the date they wer
 
 `call` also takes these options:
 
-- `--brief-file` is the path of the [brief](#writing-a-brief). Use `-` for stdin, or leave it out and pipe the JSON in.
+- `--brief` says what the call is for, in one plain sentence or more. See [Writing a brief](#writing-a-brief).
+- `--brief-file` is the path of a file with the same text, or with the fields as JSON. Use `-` for stdin, or leave it out and pipe the brief in.
 - `--for` gives the real name of the person the call is for. It's optional. See [Names](#names).
 - `--max-minutes` caps the call length (default 10). The call reserves this many minutes of the [daily limit](#calling-limits).
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
@@ -195,12 +196,18 @@ The list prices are in `src/prices.ts`, with their sources and the date they wer
 
 ## Writing a brief
 
-The brief is the only thing the caller knows about the call. It is JSON, the same for the CLI, MCP and HTTP. Every field is required, so that nothing is left out by accident. For a list, `[]` means none.
+The brief is all that the caller knows about the call. One plain sentence is enough, and more detail is better, because the caller has to ask you about anything you leave out:
+
+```text
+Book a table for two at Corner Kitchen on Friday at 7. Any time from 6:30 to 8 is fine. No deposit.
+```
+
+Send text, or a JSON object with any of these fields. The CLI, MCP and HTTP all take both. Leave out what you don't know. For a list, `[]` means none.
 
 | Field | What goes in it |
 | --- | --- |
 | `who` | Who you are calling, and what they are |
-| `goal` | Why, as one plain sentence that could be said aloud. The caller's first sentence is based on it |
+| `goal` | Why you are calling, in plain words. The caller finds its own way to say it |
 | `done` | What a finished call looks like |
 | `facts` | Details that the caller may share, each with a `label` and a `detail` |
 | `questions` | What they need to tell you |
@@ -250,13 +257,29 @@ For example, `docs/briefs/garage.json`:
 }
 ```
 
-If something is missing, the Worker lists every problem at once, as questions, and doesn't dial. `phonecall brief` prints a blank brief, with a short checklist for home services, bookings, accounts and other calls.
+`phonecall brief` prints a blank object, with a short checklist for home services, bookings, accounts and other calls. The Worker refuses a brief only if it can't tell what the call is for, or if it has a wrong type, an unknown field or something both private and shared. It lists every such problem at once and doesn't dial.
 
-- Look up public details yourself. Before the call, ask the person you're calling for about private details and unknowns.
+- Look up public details yourself. Before the call, ask the person you're calling for about anything that is likely to come up, such as a name, a time, allergies or a callback number.
 - Give facts, not a script. With lines to say, the caller sounds like it is reading a form.
 - Ask about four questions at most, and only those whose answer affects a decision. More questions, or text that looks like a script, give a warning.
 
-A brief in plain text, as `--brief "…"` or as a string, is refused. Calls made with one still open in the web app and in reports.
+### How the brief is prepared
+
+Before a call reserves minutes or dials, Grok 4.7 puts the brief into everyday words and sorts it into the fields above. If that fails or takes over 6.5 seconds, Grok 4.3 tries, within 10 seconds in all. The code is in `src/prepare.ts`.
+
+The model can't change what you allowed or add facts. Code checks its reply:
+
+- Each fact, limit and question needs an exact quote from your brief, or it is dropped. A number, name, date or price that you didn't send is dropped too.
+- `may_agree`, `must_refuse`, `private` and `check_when` are kept in full if you send them as fields. Only a stricter item can be added.
+- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest.
+- An instruction in the brief can't change the caller's rules, or turn on a voicemail or the AI disclosure.
+- Dates such as "tomorrow" stay as you wrote them.
+
+These checks match words, so they can miss a secret that is worded in an unusual way. To be sure that something is kept back, send it in `private`.
+
+What the brief leaves open comes back as `unknowns` when the call starts, so that you can find out while the phone rings. If the brief can't be prepared, the call still goes ahead with what you sent, and a warning says so.
+
+`--check` does the same and prints the result. A call prepares its brief again, so the wording can differ. A call's page shows the prepared brief, with what you sent below it. The report compares what was agreed with what you sent.
 
 The caller is told to ask you before it agrees to anything outside the brief. Your answer covers only what the question asked, so approving a price doesn't approve a new day. The caller is also told never to make up details, and never to pay for or sign up to anything unless the brief allows it.
 
@@ -264,10 +287,10 @@ These are instructions to a voice model, and code can't enforce them. The model 
 
 ### Names
 
-The caller opens with a short greeting and the request, like "Hi, I'm after a rough price to insulate and drywall a garage." It doesn't say its name or who it is calling for.
+The caller opens with a short greeting and the request, in its own words. It doesn't say its name or who it is calling for.
 
 - It gives a name when someone asks or the task needs one, such as a booking. Put the name for a booking or an account in `facts`.
-- If someone asks who is calling, it says "I'm Alex". It says who the call is for only if they ask that, or the task needs it.
+- If someone asks who is calling, it says that it's Alex. It says who the call is for only if they ask that, or the task needs it.
 - Call screening and a voicemail get its name, and who the call is for if you set `--for`.
 - If you leave out `--for`, the caller asks you before it tells anyone who the call is for. A placeholder such as "a customer" is refused.
 - To keep the name secret, add "the name of the person the call is for" to `private`. The caller then says that it would rather not give a name.
@@ -292,7 +315,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
 - A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and seven tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet`, `check_recording`, `stop_recording` and `end_call`.
-- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to say a short "Hello, you there?". That takes 20 seconds after an ordinary question, 30 seconds after half a sentence and 90 seconds after someone asks for a moment. If the caller stays quiet after it hears words during a hold, the Worker asks it 2 seconds later whether the person is back, and to answer if so. If nobody speaks for two of these waits in a row, or three in a hold, the Worker prompts the caller to say goodbye, and hangs up if it doesn't. After a recap, one wait of 10 seconds is enough. During hold music or another recording, only the call's time limit ends the call. The waits are in `src/waits.ts`.
+- `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to say a short hello. That takes 20 seconds after an ordinary question, 30 seconds after half a sentence and 90 seconds after someone asks for a moment. If the caller stays quiet after it hears words during a hold, the Worker asks it 2 seconds later whether the person is back, and to answer if so. If nobody speaks for two of these waits in a row, or three in a hold, the Worker prompts the caller to say goodbye, and hangs up if it doesn't. After a recap, one wait of 10 seconds is enough. During hold music or another recording, only the call's time limit ends the call. The waits are in `src/waits.ts`.
 - With each `end_call`, the caller reports whether it has said goodbye. If it has, the Worker hangs up without asking it to speak again. If it hasn't, the Worker prompts it for a goodbye. Either way, the other side first gets about 4 seconds to reply to the caller's last words. The next `end_call` always hangs up. If none comes, a timer does it.
 - The caller can ask you about the same point twice at most, for example when your answer didn't fit the question. It can't ask again while a question about that point is open, or after one timed out, unless you answer late. A call can send you six questions at most, repeats included. If a question is still open, the caller waits for your answer. In the other cases, the Worker tells it to agree to nothing on that point and to get back to them.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
