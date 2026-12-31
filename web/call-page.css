@@ -66,7 +66,45 @@
   max-height: round(down, 40dvh, 1lh);
   overflow: clip;
   color: var(--soft);
+}
+
+/* Every line has the same height and no margins, so that only whole lines show. */
+.brief-text *,
+.brief-all * {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.brief-plain {
   white-space: pre-line;
+}
+
+.brief-goal,
+.brief-control h3 {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.brief-control h3 {
+  font-family: inherit;
+}
+
+.brief-control ul {
+  padding-left: 1.1rem;
+}
+
+.brief-all section {
+  margin-top: 1lh;
+}
+
+.brief-private {
+  box-shadow: inset 3px 0 var(--red);
+  padding-left: 0.75rem;
+}
+
+.brief-private h3 {
+  color: var(--red);
 }
 
 .brief-more,
@@ -89,7 +127,6 @@
   max-height: max(3lh, round(down, 100dvh - 16rem, 1lh));
   overflow: auto;
   overflow-wrap: anywhere;
-  white-space: pre-line;
 }
 
 .brief-foot {
@@ -238,6 +275,11 @@
 
 .report ul {
   padding-left: 1.2rem;
+}
+
+.report-check {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--red);
 }
 
 .report dl {

@@ -73,6 +73,7 @@ export class CallState {
     if (e.type === "input_request") this.questions.set(data.id, { id: data.id, text: data.question ?? "", askedAt: e.at, status: "pending", answer: null });
     else if (e.type === "answer" && question) this.resolve(question, "answered", data.answer, e);
     else if (e.type === "input_timeout" && question?.status === "pending") this.resolve(question, "timed_out", null, e);
+    else if (e.type === "answer_missed") this.lines.push({ ...e, data: { question: question?.text ?? "", answer: data.answer } });
     else if (e.type !== "input_timeout") this.lines.push(e);
 
     if (e.type === "done" && this.call) this.call.report = data.report;

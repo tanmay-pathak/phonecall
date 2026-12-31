@@ -1,4 +1,5 @@
 import { countdown, listening, outcomeText } from "./call-text.js";
+import { briefParts } from "./brief-view.js";
 import { h, setText } from "./dom.js";
 import { hangupButton } from "./hangup.js";
 
@@ -165,7 +166,7 @@ export function hangupControl({ state, hangup }) {
  * @param {CallContext} ctx @param {boolean} open @returns {Part}
  */
 export function briefControl({ state }, open) {
-  const text = h("p", { className: "brief-text" });
+  const text = h("div", { className: "brief-text" });
   const more = h("button", { type: "button", className: "brief-more", hidden: true, "aria-haspopup": "dialog", on: { click: read } }, "Read the whole brief");
   const summary = h("summary", {}, "The brief");
   const details = h("details", { className: "brief", open }, summary, text, more);
@@ -191,8 +192,11 @@ export function briefControl({ state }, open) {
   new ResizeObserver(hint).observe(all);
 
   function update() {
-    setText(text, state.call?.brief ?? "");
-    setText(all, state.call?.brief ?? "");
+    // It never changes during a call.
+    if (state.call && !text.childNodes.length) {
+      text.append(...briefParts(state.call.brief));
+      all.append(...briefParts(state.call.brief));
+    }
     const asking = !state.over && [...state.questions.values()].some((q) => q.status !== "answered");
     if (asking !== details.hidden) {
       // A new question matters more than the brief, which would cover it. Closing puts the focus back on the button.
@@ -229,6 +233,10 @@ export function reportSection({ state }) {
         details.length ? h("dl", {}, ...details.flatMap(([k, v]) => [h("dt", {}, k.replaceAll("_", " ")), h("dd", {}, plain(v))])) : null,
         list("Agreed on your behalf", report.commitments),
         list("Left for you to do", report.follow_ups),
+        list("Not passed on, because the answer came too late", report.not_passed_on),
+        Array.isArray(report.unsupported_facts) && report.unsupported_facts.length
+          ? h("div", { className: "report-check" }, h("h3", {}, "Check this"), h("p", {}, "The caller may have said these without being told. This is a model's judgment, so check the transcript."), h("ul", {}, ...report.unsupported_facts.map((i) => h("li", {}, plain(i)))))
+          : null,
       ].filter((n) => n !== null),
     );
   }
