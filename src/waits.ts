@@ -7,6 +7,8 @@ export const WAITS = {
   pause: { afterMs: 30_000, checks: 2 },
   // They asked for a moment. Measuring or looking something up can take a minute or more.
   hold: { afterMs: 90_000, checks: 3 },
+  // They spoke during a hold, but the agent stayed quiet. They may be back, so it gets one more look at what they said.
+  back: { afterMs: 2_000, checks: Infinity },
   // Hold music can last as long as the call may, so only the call's time limit ends this one.
   recording: { afterMs: 60_000, checks: Infinity },
   // The tone follows a greeting within seconds.
@@ -15,7 +17,7 @@ export const WAITS = {
   recap: { afterMs: 10_000, checks: 1 },
 };
 export type Wait = keyof typeof WAITS;
-export type QuietKind = Exclude<Wait, "reply">;
+export type QuietKind = Exclude<Wait, "reply" | "back">;
 
 // The call is finishing from here on, so these are short.
 // How long they get to reply to the agent's last words before the call moves on to its end.

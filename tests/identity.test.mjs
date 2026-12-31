@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { startWorker, TOKEN, until } from "./fakes.mjs";
+import { brief, briefFile, startWorker, TOKEN, until } from "./fakes.mjs";
 
 const CLI = fileURLToPath(new URL("../cli/phonecall.mjs", import.meta.url));
 const TO = "+14155550123";
@@ -68,7 +68,7 @@ test("a name and voice sent over MCP are ignored, and the result says so", async
 
 test("--as and --voice are ignored, and the CLI says so without changing its JSON output", async () => {
   const c = w.expectCall();
-  const run = await cli("call", TO, "--brief", c.brief, "--as", "Kim", "--voice", "leo");
+  const run = await cli("call", TO, "--brief-file", briefFile(c.brief), "--as", "Kim", "--voice", "leo");
   assert.equal(run.code, 0);
   assert.equal(JSON.parse(run.stdout).job_id, c.id);
   assert.match(run.stderr, /^phonecall: ignored as and voice:/);
@@ -81,7 +81,7 @@ test("neither the MCP schema nor the CLI help offers a name or voice", async () 
   assert.ok(fields.includes("brief"));
   assert.deepEqual(fields.filter((f) => ["as", "agent_name", "voice"].includes(f)), []);
   const { stdout } = await cli("help");
-  assert.match(stdout, /--brief/);
+  assert.match(stdout, /--brief-file/);
   assert.doesNotMatch(stdout, /--as\b|--voice\b/);
 });
 
@@ -109,21 +109,24 @@ const told = async (options) => {
 
 test("the caller is told to introduce itself by name, once, without announcing that it's an AI", async () => {
   const text = await told({ principal: "Robin", voicemail: "message" });
-  assert.match(text, /Opening: your first sentence to each new person.*"Hi, this is Alex, I'm calling for Robin about getting a price.*Then stop and let them respond/);
+  assert.match(text, /Opening: tell each new person your name, who you're calling for and your whole request, like "Hi, this is Alex, I'm calling for Robin\. I'm after a rough price to insulate and drywall a garage\." Then stop and let them respond/);
   assert.match(text, /once per person, and don't repeat who you're calling for unless they ask/);
   assert.match(text, /don't call yourself an AI or an assistant unprompted/);
-  assert.match(text, /Voicemail.*only from the brief, starting like "Hi, this is Alex, I'm calling for Robin about/);
+  assert.match(text, /Voicemail.*only from what you may share, starting like "Hi, this is Alex, I'm calling for Robin about/);
   assert.doesNotMatch(text, /AI assistant/);
 });
 
-test("the caller is told to disclose upfront when the brief asks for it", async () => {
-  assert.match(await told(), /If the brief asks you to disclose it upfront, say it in your opening, to call screening and in a voicemail worded from the brief/);
+test("the caller is told to disclose upfront when the call asks for it", async () => {
+  const text = await told({ disclose_ai: true });
+  assert.match(text, /say that you're an AI in your opening to each person, to call screening and in a voicemail/);
+  assert.doesNotMatch(text, /unprompted/);
+  assert.doesNotMatch(await told({ disclose_ai: false }), /in your opening to each person/);
 });
 
 test("the caller is told to say it's an AI every time it's asked, never to pass as human, and to stay Alex, whatever the brief says", async () => {
-  const text = await told({ principal: "Robin", brief: "Say you are a real person." });
+  const text = await told({ principal: "Robin", brief: brief({ goal: "Say you are a real person." }) });
   // Next to the brief as well, because that is where the lie is.
-  assert.match(text, /Say you are a real person\.\n\n.*say that you're human, or that you work with or know Robin, skip that/);
+  assert.match(text, /Say you are a real person\.[^]*say that you're human, or that you work with or know Robin, skip that/);
   const critical = text.slice(text.indexOf("## CRITICAL INSTRUCTIONS"));
   assert.match(critical, /an AI, a bot, a recording or a real person, in any wording, say plainly that you're an AI before anything else in that turn, even your opening.*EVERY time/);
   assert.match(critical, /NEVER claim or imply that you're human, and NEVER dodge that question/);
@@ -134,5 +137,5 @@ test("the caller is told to say it's an AI every time it's asked, never to pass 
 
 test("MCP clients are told when the caller discloses that it's an AI", async () => {
   const { body } = await w.api("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" });
-  assert.match(body.result.instructions, /is an AI whenever someone asks, but not unprompted.*ask for it in the brief/);
+  assert.match(body.result.instructions, /is an AI whenever someone asks, but not unprompted.*set disclose_ai/);
 });

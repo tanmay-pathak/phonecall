@@ -1,12 +1,19 @@
+import { BRIEF_SCHEMA, CHECKLISTS, GUIDANCE } from "./brief";
 import type { CallJob } from "./call-job";
 import { job, registry, startJob, waitForTurn } from "./jobs";
 import type { Env } from "./types";
 
 // Minimal stateless MCP server (Streamable HTTP, JSON responses only).
-const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally. It gives its name and who it is calling for. It says that it is an AI whenever someone asks, but not unprompted. Some places require disclosure at the start of a call: if you need it, ask for it in the brief.
-1. phonecall_start with the number and a brief: the goal, facts it may share, limits, and what counts as done.
+const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally. It gives its name and who it is calling for. It says that it is an AI whenever someone asks, but not unprompted. Some places require disclosure at the start of a call: if you need it, set disclose_ai.
+1. phonecall_start with the number and a structured brief. Think the call through first: the caller knows only what the brief says, and never guesses. If something is missing, no call is placed and you get back the questions to answer.
 2. phonecall_watch until it returns. "input_request": the agent is on the line waiting for your answer, so reply within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
-Use simulate (a persona) for a test call where a second AI plays the other side and nobody is dialed.`;
+Use simulate (a persona) for a test call where a second AI plays the other side and nobody is dialed.
+
+Before you write a brief:
+${GUIDANCE.map((line) => `- ${line}`).join("\n")}
+
+What they usually ask for:
+${Object.entries(CHECKLISTS).map(([kind, items]) => `- ${kind}: ${items.join(", ")}.`).join("\n")}`;
 
 const TOOLS = [
   {
@@ -16,16 +23,17 @@ const TOOLS = [
       type: "object",
       properties: {
         to: { type: "string", description: "US or Canadian number to call in E.164 form, like +14155550100. Omit when simulating." },
-        brief: { type: "string", description: "What to get done: goal, facts the caller may share, limits (what not to agree to), what counts as done." },
+        brief: BRIEF_SCHEMA,
         for: { type: "string", description: "Who the call is on behalf of (defaults to the server's PRINCIPAL_NAME)." },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
         voicemail: {
           type: "string",
           enum: ["hangup", "message"],
-          description: "On voicemail, hang up or leave a message worded from the brief. By default the caller hangs up unless the brief asks for a message.",
+          description: "On voicemail, hang up or leave a message worded from the brief (default: hangup).",
         },
         voicemail_message: { type: "string", description: "Leave exactly this message on voicemail, up to 1000 characters. Implies voicemail: message." },
+        disclose_ai: { type: "boolean", description: "Say at the start of the call that the caller is an AI (default false). It always says so when asked." },
         listen: { type: "boolean", description: "Whether the owner can listen to the call live in the web app. Set both this and record to false to keep its audio out of the Worker (default: the server's LISTEN setting, normally on)." },
         record: { type: "boolean", description: "Whether to record the call's audio, so the owner can play it back in the web app. By default only simulated calls and Canadian numbers are recorded, not US or toll-free numbers. Recording laws vary, and many places need everyone's consent. The caller doesn't announce it, but says so if asked, and stops if someone objects." },
         simulate: { type: "string", description: "Test only: persona for a second AI that plays the other side: a person, or a recording such as a phone menu, call screening or voicemail. Nobody is dialed." },
@@ -44,7 +52,7 @@ const TOOLS = [
   },
   {
     name: "phonecall_reply",
-    description: "Answer the agent's question while the call is live. The agent relays it to the other person right away.",
+    description: "Answer the agent's question while the call is live. The agent relays it to the other person right away. If delivered is false, the note says why.",
     inputSchema: {
       type: "object",
       properties: { job_id: { type: "string" }, question_id: { type: "string" }, answer: { type: "string" } },
@@ -115,7 +123,7 @@ async function callTool(name: string, a: Record<string, any>, env: Env, origin: 
   switch (name) {
     case "phonecall_start": {
       const r = await startJob(env, origin, { ...a, principal: a.for });
-      return "error" in r ? { error: r.error } : { job_id: r.job_id, recording: r.recording, note: r.note, next: "Call phonecall_watch with this job_id." };
+      return "error" in r ? { error: r.error } : { job_id: r.job_id, recording: r.recording, note: r.note, warnings: r.warnings, next: "Call phonecall_watch with this job_id." };
     }
     case "phonecall_watch": {
       const timeout = Math.min(Math.max(Number(a.timeout_seconds ?? 45), 1), 50) * 1000;
@@ -131,7 +139,7 @@ async function callTool(name: string, a: Record<string, any>, env: Env, origin: 
         to: r.job.to,
         report: r.job.report ?? null,
         recording: r.job.recording,
-        questions: r.questions.map((q) => ({ id: q.id, question: q.question, answer: q.answer, status: q.status })),
+        questions: r.questions.map((q) => ({ id: q.id, question: q.question, answer: q.answer, status: q.status, passed_on: q.passedOn })),
         transcript: r.transcript.map((t) => `${t.who === "agent" ? r.job.agentName : "Them"}: ${t.text}`).join("\n"),
       };
     }

@@ -1,5 +1,6 @@
 import { CallJob } from "./call-job";
-import { job, registry, startJob } from "./jobs";
+import { BRIEF_GUIDE } from "./brief";
+import { checkRequest, job, registry, startJob } from "./jobs";
 import { handleMcp } from "./mcp";
 import { Registry } from "./registry";
 import type { Env } from "./types";
@@ -44,13 +45,20 @@ export default {
     }
 
     if (root === "app") return handleApp(req, env, url);
-    if (root !== "jobs" && root !== "mcp") return (await servePage(req, env, url)) ?? new Response("not found", { status: 404 });
+    if (root !== "jobs" && root !== "mcp" && root !== "brief") return (await servePage(req, env, url)) ?? new Response("not found", { status: 404 });
     if (!safeEqual(req.headers.get("authorization") ?? "", `Bearer ${env.PHONECALL_TOKEN}`)) return json({ error: "unauthorized" }, 401);
     if (root === "mcp") return handleMcp(req, env, url.origin);
 
+    if (root === "brief") {
+      if (!a && req.method === "GET") return json(BRIEF_GUIDE);
+      if (a !== "check" || b || req.method !== "POST") return new Response("not found", { status: 404 });
+      const result = checkRequest(env, await req.json<any>().catch(() => null));
+      return "error" in result ? json({ error: result.error }, result.status) : json(result);
+    }
+
     if (!a && req.method === "GET") return json(await registry(env).list(Number(url.searchParams.get("limit") ?? 20)));
     if (!a && req.method === "POST") {
-      const result = await startJob(env, url.origin, await req.json());
+      const result = await startJob(env, url.origin, await req.json<any>().catch(() => null));
       return "error" in result ? json({ error: result.error }, result.status) : json(result, 201);
     }
 

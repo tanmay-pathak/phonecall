@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { decodeMulaw } from "../web/mulaw.js";
-import { startWorker, TOKEN, until } from "./fakes.mjs";
+import { brief, briefFile, startWorker, TOKEN, until } from "./fakes.mjs";
 
 const CANADA = "+14165550123";
 const US = "+14155550123";
@@ -213,7 +213,7 @@ for (const [setting, expected] of [
 
 test("record has to be true or false", async () => {
   const { dials } = w;
-  for (const record of ["yes", 1, null]) assert.equal((await w.api("POST", "/jobs", { to: CANADA, brief: "x", record })).status, 400);
+  for (const record of ["yes", 1, null]) assert.equal((await w.api("POST", "/jobs", { to: CANADA, brief: brief(), record })).status, 400);
   assert.equal(w.dials, dials);
 });
 
@@ -231,7 +231,7 @@ test("the CLI and MCP pass the choice on, and say what was chosen", async () => 
     ["--no-record", CANADA, false, /this call isn't recorded/],
   ]) {
     const c = w.expectCall();
-    const { stdout, stderr } = await cli("call", to, "--brief", c.brief, flag);
+    const { stdout, stderr } = await cli("call", to, "--brief-file", briefFile(c.brief), flag);
     assert.equal(JSON.parse(stdout).recording, recording);
     assert.match(stderr, words);
   }

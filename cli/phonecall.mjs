@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // phonecall: place phone calls with a Grok voice agent and answer its questions while it talks.
-import { readFileSync } from "node:fs";
+import { fstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 const HELP = `phonecall: have a voice agent make a phone call for you
 
-  phonecall call <+number> --brief "<what to get done>"   start a call, print its job id
+  phonecall brief                                        print a blank brief, and what each field is for
+  phonecall call <+number> --brief-file call.json        start a call, print its job id
+  phonecall call --brief-file call.json --check          check the brief and print what the caller will read. Never dials
   phonecall watch <job>                                  wait for the next question or the end of the call
   phonecall reply <job> <question-id> "<answer>"         answer a question while the call is live
   phonecall report <job>                                 summary, questions and transcript (JSON)
@@ -16,12 +18,14 @@ const HELP = `phonecall: have a voice agent make a phone call for you
   phonecall hangup <job>                                 end a call now
 
 call options
-  --brief <text> | --brief-file <path>   goal, facts it may share, limits, what counts as done
+  --brief-file <path>      the brief, as JSON. Use - for stdin, or pipe the JSON in
+  --check                  only check the brief: nobody is dialed and nothing is spent
   --for <name>             who the call is for (default: the server's PRINCIPAL_NAME)
   --max-minutes <n>        hard limit on call length (default 10)
   --answer-timeout <sec>   how long the caller waits for a reply to a question (default 60)
-  --voicemail <action>     hangup, or message to leave one (default: hangup, unless the brief asks for a message)
+  --voicemail <action>     hangup, or message to leave one worded from the brief (default: hangup)
   --voicemail-message <text>  leave exactly this message on voicemail
+  --disclose-ai            say at the start that the caller is an AI (default: only when asked)
   --simulate <persona>     test call: a second AI plays a person or a recording; nobody is dialed
   --listen, --no-listen    allow listening live in the web app, or not (default: the server's LISTEN, normally on)
   --record, --no-record    record the audio to play back in the web app, or not (default: the server's RECORD,
@@ -76,6 +80,8 @@ function describe(e) {
       return `? ${d.id}: ${d.question}`;
     case "answer":
       return `↳ ${d.id}: ${d.answer}${d.late ? " (late)" : ""}`;
+    case "answer_missed":
+      return `! ${d.id}: the answer came too late, so it wasn't passed on`;
     case "input_timeout":
       return `! ${d.id} timed out without an answer`;
     case "dtmf":
@@ -95,6 +101,59 @@ function describe(e) {
   }
 }
 
+// What the owner should look at in a report. On stderr, so that stdout stays JSON.
+function pointOut(report) {
+  for (const fact of report?.unsupported_facts ?? []) console.error(`phonecall: check this, the caller may have said it without being told: ${typeof fact === "string" ? fact : JSON.stringify(fact)}`);
+  for (const answer of report?.not_passed_on ?? []) console.error(`phonecall: this answer came too late, so it wasn't passed on: ${answer}`);
+}
+
+async function stdin() {
+  let text = "";
+  for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk;
+  return text;
+}
+
+const NEW_FORMAT = "The brief is a JSON file now. Run `phonecall brief > call.json`, fill it in, and pass --brief-file call.json";
+
+// A terminal or /dev/null has no brief to read.
+function piped() {
+  try {
+    const input = fstatSync(0);
+    return input.isFIFO() || input.isFile() || input.isSocket();
+  } catch {
+    return false;
+  }
+}
+
+async function readBrief() {
+  if (opt.brief !== undefined) fail(`--brief no longer takes text. ${NEW_FORMAT}`);
+  const file = opt["brief-file"];
+  if (!file && !piped()) fail(`a brief is required. ${NEW_FORMAT}`);
+  if (!file || file === "-") console.error("phonecall: reading the brief from stdin");
+  let text;
+  try {
+    text = file && file !== "-" ? readFileSync(file, "utf8") : await stdin();
+  } catch (err) {
+    fail(`couldn't read the brief: ${err.message}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    fail(`the brief isn't valid JSON (${err.message}). ${NEW_FORMAT}`);
+  }
+}
+
+async function checkBrief(request) {
+  const { brief, warnings } = await api("POST", "/brief/check", request);
+  warn(warnings);
+  console.error("phonecall: the brief is complete. Nobody was called. This is what the caller will read:\n");
+  console.log(brief);
+}
+
+function warn(warnings) {
+  for (const warning of warnings ?? []) console.error(`phonecall: warning: ${warning}`);
+}
+
 async function watch(jobId, verbose) {
   let after = 0;
   for (;;) {
@@ -108,17 +167,30 @@ async function watch(jobId, verbose) {
       const q = r.pending[0];
       return out({ type: "input_request", job_id: jobId, question_id: q.id, question: q.question, more_pending: r.pending.length - 1 });
     }
+    if (r.status === "done") pointOut(r.report);
     if (r.status === "done") return out({ type: "done", job_id: jobId, report: r.report });
   }
 }
 
+function readArgs(config) {
+  try {
+    return parseArgs(config);
+  } catch (err) {
+    fail(`${err.message.split("\n")[0]} Run \`phonecall --help\` to see the options.`);
+  }
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
-const { values: opt, positionals: pos } = parseArgs({
+const { values: opt, positionals: pos } = readArgs({
   args: rest,
   allowPositionals: true,
   allowNegative: true,
   options: {
+    help: { type: "boolean", short: "h" },
+    // Free text is no longer accepted. Still read, so that the error can say what to do instead.
     brief: { type: "string" },
+    check: { type: "boolean" },
+    "disclose-ai": { type: "boolean" },
     "brief-file": { type: "string" },
     for: { type: "string" },
     // No longer supported. Still accepted, so that older scripts work, and sent so that the Worker says it ignored them.
@@ -137,12 +209,21 @@ const { values: opt, positionals: pos } = parseArgs({
   },
 });
 
-switch (cmd) {
+switch (opt.help ? "help" : cmd) {
+  case "brief": {
+    const { template, fields, checklists, guidance } = await api("GET", "/brief");
+    const list = (title, lines) => console.error(`${title}\n${lines.map((line) => `  ${line}`).join("\n")}\n`);
+    list("Every field is required. For none, send an empty list: []", Object.entries(fields).map(([name, about]) => `${name.padEnd(12)} ${about}`));
+    list("What they usually ask for", Object.entries(checklists).map(([kind, items]) => `${kind}: ${items.join(", ")}`));
+    list("Before you call", guidance);
+    // Only the template goes to stdout, so it can be saved to a file.
+    console.log(JSON.stringify(template, null, 2));
+    break;
+  }
   case "call": {
-    const brief = opt["brief-file"] ? readFileSync(opt["brief-file"], "utf8") : opt.brief;
-    if (!brief) fail("--brief or --brief-file is required");
-    if (!pos[0] && !opt.simulate) fail("give the number to call, like +14155550100");
-    const r = await api("POST", "/jobs", {
+    const brief = await readBrief();
+    if (!pos[0] && !opt.simulate && !opt.check) fail("give the number to call, like +14155550100");
+    const request = {
       to: pos[0],
       brief,
       principal: opt.for,
@@ -155,7 +236,14 @@ switch (cmd) {
       voicemail_message: opt["voicemail-message"],
       listen: opt.listen,
       record: opt.record,
-    });
+      disclose_ai: opt["disclose-ai"],
+    };
+    if (opt.check) {
+      await checkBrief(request);
+      break;
+    }
+    const r = await api("POST", "/jobs", request);
+    warn(r.warnings);
     if (r.note) console.error(`phonecall: ${r.note}`);
     console.error(`phonecall: ${r.recording ? "this call is recorded" : "this call isn't recorded"}`);
     const page = `${config().url}/calls/${r.job_id}`;
@@ -174,10 +262,13 @@ switch (cmd) {
     if (pos.length < 3) fail('usage: phonecall reply <job> <question-id> "<answer>"');
     out(await api("POST", `/jobs/${pos[0]}/reply`, { question_id: pos[1], answer: pos.slice(2).join(" ") }));
     break;
-  case "report":
+  case "report": {
     if (!pos[0]) fail("usage: phonecall report <job>");
-    console.log(JSON.stringify(await api("GET", `/jobs/${pos[0]}`), null, 2));
+    const r = await api("GET", `/jobs/${pos[0]}`);
+    console.log(JSON.stringify(r, null, 2));
+    pointOut(r.job.report);
     break;
+  }
   case "transcript": {
     if (!pos[0]) fail("usage: phonecall transcript <job>");
     const r = await api("GET", `/jobs/${pos[0]}`);
@@ -193,5 +284,5 @@ switch (cmd) {
     break;
   default:
     console.log(HELP);
-    if (cmd && cmd !== "help" && cmd !== "--help" && cmd !== "-h") process.exit(1);
+    if (!opt.help && cmd && !["help", "--help", "-h"].includes(cmd)) process.exit(1);
 }

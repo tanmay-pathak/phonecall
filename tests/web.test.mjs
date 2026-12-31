@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CallState } from "../web/call-state.js";
-import { Response, startWorker, TOKEN, until } from "./fakes.mjs";
+import { brief, Response, startWorker, TOKEN, until } from "./fakes.mjs";
 
 // Timers run 20 times faster here: a stream has 250 ms to authenticate, and a stalled listener 500 ms to catch up.
 let w;
@@ -300,7 +300,7 @@ test("a call with listening and recording off isn't copied at all", async () => 
   assert.deepEqual(await c.openStream(), { refused: 403 });
   const s = await events(c);
   await until("the audio state", () => s.audio === "off");
-  assert.equal((await w.api("POST", "/jobs", { to: "+14155550123", brief: "x", listen: "yes" })).status, 400);
+  assert.equal((await w.api("POST", "/jobs", { to: "+14155550123", brief: brief(), listen: "yes" })).status, 400);
 });
 
 test("a stream with the wrong secret or call is dropped, and the right one still works", async () => {

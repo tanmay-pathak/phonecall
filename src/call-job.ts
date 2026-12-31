@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
+import { type Brief, briefGoal } from "./brief";
 import { Costs } from "./costs";
 import { Live, unknownCall } from "./live";
-import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, HOLD_NOTE, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
@@ -39,18 +40,21 @@ const STREAM_SECRET = "streamSecret";
 export interface StartInput {
   id: string;
   to: string;
-  brief: string;
+  brief: Brief;
   origin: string;
   principal?: string;
   maxMinutes?: number;
   answerTimeoutSec?: number;
   simulate?: string;
   voicemail?: Voicemail;
+  discloseAi?: boolean;
   listen?: boolean;
   record?: boolean;
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
+type Queued = Answer & { id?: string };
+type Reply = { ok: true; delivered: boolean; note?: string };
 
 // A question that timed out carries its own note.
 const withNote = (answers: Answer[]) => (answers.some((a) => a.answer !== null) ? { answers, note: ANSWER_NOTE } : { answers });
@@ -116,6 +120,8 @@ export class CallJob extends DurableObject<Env> {
   unanswered = 0;
   // They asked for a moment, or a recording is on. It outlasts what the agent says meanwhile, like an answer to a quick question.
   held: "hold" | "recording" | null = null;
+  // What was heard from them since the hold began or the agent last spoke. Words may mean that they are back.
+  heardInHold: "sound" | "words" | null = null;
   // Set while the agent waits for a reply to its recap.
   awaitingConfirmation = false;
   // The goodbye was asked for only because nobody replied, so a reply cancels it.
@@ -130,7 +136,9 @@ export class CallJob extends DurableObject<Env> {
   quietTimer: ReturnType<typeof setTimeout> | null = null;
   simTimer: ReturnType<typeof setTimeout> | null = null;
   simAudioEndsAt = 0;
-  queue: Answer[] = [];
+  queue: Queued[] = [];
+  // Questions whose answers the agent was given, until it next speaks.
+  given: string[] = [];
   // Which question first raised the point that each question asks about. Asking again shares its first question's id.
   firstAsk = new Map<string, string>();
   // Running from when they stop talking until xAI's reply starts.
@@ -188,6 +196,7 @@ export class CallJob extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, type TEXT, data TEXT)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, question TEXT, status TEXT, answer TEXT, asked_at INTEGER, answered_at INTEGER)`);
+    if (!ctx.storage.sql.exec(`SELECT 1 FROM pragma_table_info('questions') WHERE name = 'passed_on'`).toArray().length) ctx.storage.sql.exec(`ALTER TABLE questions ADD COLUMN passed_on INTEGER`);
     ctx.blockConcurrencyWhile(async () => {
       this.job = (await ctx.storage.get<Job>("job")) ?? null;
       if (!this.job) return;
@@ -263,6 +272,7 @@ export class CallJob extends DurableObject<Env> {
       answer: r.answer as string | null,
       askedAt: r.asked_at as number,
       answeredAt: r.answered_at as number | null,
+      passedOn: r.passed_on === null ? null : r.passed_on === 1,
     }));
   }
 
@@ -339,6 +349,7 @@ export class CallJob extends DurableObject<Env> {
       answerTimeoutSec: clamp(input.answerTimeoutSec ?? 60, 10, 300),
       simulate: input.simulate,
       voicemail: input.voicemail,
+      discloseAi: input.discloseAi,
       listen: input.listen,
       origin: input.origin,
       status: "dialing",
@@ -398,7 +409,7 @@ export class CallJob extends DurableObject<Env> {
 
   private async reserve(job: Job): Promise<Refusal | null> {
     try {
-      return await this.registry().reserve(job.id, job.to, job.brief, job.maxMinutes);
+      return await this.registry().reserve(job.id, job.to, briefGoal(job.brief), job.maxMinutes);
     } catch (err) {
       console.error("couldn't check the calling limits", err);
       // The reservation may have been stored even though the answer was lost.
@@ -539,15 +550,38 @@ export class CallJob extends DurableObject<Env> {
     };
   }
 
-  async reply(questionId: string, answer: string, via: AnswerRoute): Promise<{ ok: true; delivered: boolean } | { error: string }> {
+  async reply(questionId: string, answer: string, via: AnswerRoute): Promise<Reply | { error: string }> {
     const q = this.questions().find((x) => x.id === questionId);
     if (!q) return { error: `unknown question ${questionId}` };
     if (q.status === "answered") return { error: `${questionId} is already answered` };
-    this.ctx.storage.sql.exec(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?`, answer, Date.now(), questionId);
+    this.ctx.storage.sql.exec(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, passed_on = 0 WHERE id = ?`, answer, Date.now(), questionId);
     this.emit("answer", { id: questionId, answer, late: q.status === "timed_out", via });
-    if (!this.agent) return { ok: true, delivered: false };
-    this.deliver({ question: q.question, answer });
-    return { ok: true, delivered: true };
+    if (!this.agent || this.over || this.ending || this.hangupPending) {
+      this.reportMissed();
+      if (this.job?.report) {
+        this.job.report.not_passed_on = this.missedAnswers();
+        await this.save();
+      }
+      return { ok: true, delivered: false, note: "This wasn't passed on, because the call is over or ending." };
+    }
+    const saidGoodbye = this.closing === "hang_up";
+    this.deliver({ id: questionId, question: q.question, answer });
+    if (saidGoodbye) return { ok: true, delivered: false, note: "This wasn't passed on, because the caller has already said goodbye. It can still use it if they speak again." };
+    if (!this.queue.some((a) => a.id === questionId)) return { ok: true, delivered: true };
+    return { ok: true, delivered: false, note: "The caller gets this at its next turn. If the call ends first, the report says that it wasn't passed on." };
+  }
+
+  // Answers that the agent never had a chance to say. Final only once the call is ending.
+  private missed() {
+    return this.questions("answered").filter((q) => q.passedOn === false);
+  }
+
+  private missedAnswers = () => this.missed().map((q) => `${q.question} ${q.answer}`);
+
+  // Can run more than once for a call, so it logs each answer only the first time.
+  private reportMissed() {
+    const logged = new Set(this.events(0).filter((e) => e.type === "answer_missed").map((e) => e.data.id));
+    for (const { id, answer } of this.missed()) if (!logged.has(id)) this.emit("answer_missed", { id, answer });
   }
 
   async hangup(): Promise<{ ok: true } | { error: string; status: number }> {
@@ -775,6 +809,11 @@ export class CallJob extends DurableObject<Env> {
         if (!text) break;
         this.emit("said", { who: "them", text });
         this.unansweredPrompt = normalize(`${this.unansweredPrompt} ${text}`);
+        if (this.heardInHold) {
+          this.heardInHold = "words";
+          // The transcript can come after the agent chose to stay quiet.
+          if (this.quietTimer) this.startQuietTimer("hold");
+        }
         break;
       }
       case "input_audio_buffer.speech_started":
@@ -785,6 +824,7 @@ export class CallJob extends DurableObject<Env> {
         this.unanswered = 0;
         // The agent has spoken since the hold and they are talking again, so the conversation goes on.
         if (this.leftWaiting) this.held = null;
+        if (this.held === "hold") this.heardInHold ??= "sound";
         this.clearClosingTimer();
         if (this.lastReplyOpen) this.scheduleHangup(GOODBYE_SPEECH_MS);
         if (this.endingUnanswered) this.resumeAfterSilence();
@@ -846,6 +886,7 @@ export class CallJob extends DurableObject<Env> {
       case "send_dtmf":
         // xAI sends the tones itself and expects no reply.
         this.emit("dtmf", isObject(parsed) ? parsed : { value: typeof parsed === "string" || Array.isArray(parsed) ? parsed : argsJson });
+        this.answersUsed();
         // A menu can take a while to connect the call.
         this.held = "recording";
         this.countPress();
@@ -872,9 +913,9 @@ export class CallJob extends DurableObject<Env> {
         return;
       }
       case "check_messages": {
-        const answers = this.queue.splice(0);
+        const collected = this.queue.length;
         // With nothing to report, stay quiet instead of prompting a turn ("Still nothing...").
-        if (answers.length) this.output(callId, withNote(answers), true);
+        if (collected) this.output(callId, this.take(), true);
         else if (!this.questions("pending").length) this.output(callId, { answers: [], note: "You already have every answer. They're in the earlier check_messages results." }, false);
         else this.output(callId, { answers: [], note: "No answer yet. Don't comment on it; carry on only if they talk to you." }, false);
         return;
@@ -895,8 +936,9 @@ export class CallJob extends DurableObject<Env> {
         const kind: QuietKind = Object.hasOwn(QUIET_KINDS, args.kind) ? args.kind : "hold";
         this.emit("quiet", { waiting_for: QUIET_KINDS[kind] });
         this.held = kind === "hold" || kind === "recording" ? kind : null;
+        if (kind !== "hold" && kind !== "pause") this.heardInHold = null;
         if (kind === "recording") this.unanswered = 0;
-        this.output(callId, kind === "recap" ? { ok: true, note: RECAP_NOTE } : { ok: true }, false);
+        this.output(callId, { ok: true, ...(kind === "recap" && { note: RECAP_NOTE }), ...(kind === "hold" && { note: HOLD_NOTE }) }, false);
         this.startQuietTimer(kind);
         this.awaitingConfirmation = kind === "recap";
         if (this.heardSinceQuiet) this.extendGoodbye(WAITS[kind].afterMs + GOODBYE_MS);
@@ -941,17 +983,24 @@ export class CallJob extends DurableObject<Env> {
   private flush() {
     if (this.queue.length && this.agent && this.userSpeaking && !this.responseActive && !this.hangupPending && !this.ending) {
       // xAI replies to their speech by itself, so that turn only needs to know the answer.
-      this.give(withNote(this.queue.splice(0)));
+      this.give(this.take());
       this.answerUnused = true;
     }
     // After the goodbye, only their words can bring another turn.
     if (!this.canPrompt || this.closing === "hang_up") return;
-    if (this.queue.length) this.prompt(withNote(this.queue.splice(0)));
+    if (this.queue.length) this.prompt(this.take());
     else if (this.answerUnused) this.respond();
   }
 
+  // Everything the agent hasn't been told yet, as it reads it.
+  private take() {
+    const taken = this.queue.splice(0);
+    this.given.push(...taken.flatMap((a) => a.id ?? []));
+    return withNote(taken.map(({ id: _id, ...answer }) => answer));
+  }
+
   // An answer has to reach the agent before its next words, or it says that it's still checking.
-  private deliver(answer: Answer) {
+  private deliver(answer: Queued) {
     this.queue.push(answer);
     this.replaceStaleTurn();
     this.flush();
@@ -975,11 +1024,18 @@ export class CallJob extends DurableObject<Env> {
     // Only its first words count, because the transcript can end after a tool call.
     if (!this.spokeThisTurn) {
       this.leftWaiting = true;
+      this.heardInHold = null;
+      if (!this.hangupPending) this.answersUsed();
       // Words are for a person, who gets a person's wait.
       if (this.held === "recording") this.held = null;
     }
     this.spokeThisTurn = true;
     this.awaitingReply = true;
+  }
+
+  // The agent spoke or pressed keys with these answers in hand, so they weren't too late.
+  private answersUsed() {
+    for (const id of this.given.splice(0)) this.ctx.storage.sql.exec(`UPDATE questions SET passed_on = 1 WHERE id = ?`, id);
   }
 
   private turnUsed() {
@@ -994,14 +1050,17 @@ export class CallJob extends DurableObject<Env> {
   }
 
   // The agent chose silence, so nothing else would make it speak if the other side is silent too.
-  private startQuietTimer(wait: Wait, graceMs = 0) {
+  private startQuietTimer(kind: Wait, graceMs = 0) {
     this.clearQuietTimer();
+    const wait = this.heardInHold === "words" ? "back" : kind;
     const { afterMs, checks } = WAITS[wait];
     this.quietTimer = setTimeout(
       () => {
         this.quietTimer = null;
         if (!this.canPrompt) return;
-        const last = ++this.unanswered >= checks;
+        if (wait === "back") this.heardInHold = null;
+        else this.unanswered++;
+        const last = this.unanswered >= checks;
         // The call ends even if the agent doesn't end it.
         if (last) this.endUnanswered();
         this.prompt(silenceNote(wait, last));
@@ -1267,6 +1326,7 @@ export class CallJob extends DurableObject<Env> {
     this.setPartial("");
     this.setSpeaking(false);
     this.setStatus("ended", { reason: job.endReason });
+    this.reportMissed();
     this.live.callEnded();
     this.recorder.finish(job.endedAt);
     this.costs.finish(job);
@@ -1286,6 +1346,8 @@ export class CallJob extends DurableObject<Env> {
     await this.settle().catch((err) => console.error("couldn't settle the call's minutes", err));
 
     job.report ??= await this.summarize(job.endReason);
+    // After the wait for the report, because an answer can come during it.
+    job.report.not_passed_on = this.missedAnswers();
     job.status = "done";
     await this.save();
     this.emit("status", { status: "done" });
@@ -1351,7 +1413,7 @@ export class CallJob extends DurableObject<Env> {
       if (!said.some((e) => e.data.who === "agent")) return { message_left: false };
       return typeof left === "boolean" ? { message_left: left } : {};
     };
-    const empty = (outcome: string, summary: string): Report => ({ outcome, summary, details: {}, commitments: [], follow_ups: [] });
+    const empty = (outcome: string, summary: string): Report => ({ outcome, summary, details: {}, commitments: [], follow_ups: [], unsupported_facts: [] });
     if (!lines.length) {
       if (reason === "busy") return empty("no_answer", "The line was busy.");
       if (reason === "no-answer") return empty("no_answer", "Nobody picked up.");
@@ -1359,7 +1421,7 @@ export class CallJob extends DurableObject<Env> {
       return empty("failed", `The call ended before anyone talked (${reason}).`);
     }
     const questions = this.questions()
-      .map((q) => `- ${q.question} → ${q.answer ?? "(no answer)"}`)
+      .map((q) => `- ${q.question} → ${q.answer ?? "(no answer)"}${q.passedOn === false ? " (this came too late, so it was never passed on)" : ""}`)
       .join("\n");
     const prompt = summaryPrompt(job, lines.join("\n"), questions);
     let failure: unknown;
@@ -1373,6 +1435,7 @@ export class CallJob extends DurableObject<Env> {
           details: parsed.details ?? {},
           commitments: parsed.commitments ?? [],
           follow_ups: parsed.follow_ups ?? [],
+          unsupported_facts: Array.isArray(parsed.unsupported_facts) ? parsed.unsupported_facts : [],
           ...messageLeft(outcome, parsed.message_left),
         };
       } catch (err) {

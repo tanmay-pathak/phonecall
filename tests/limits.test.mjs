@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { never, startWorker, status, TOKEN, until } from "./fakes.mjs";
+import { brief, briefFile, never, startWorker, status, TOKEN, until } from "./fakes.mjs";
 
 const CLI = fileURLToPath(new URL("../cli/phonecall.mjs", import.meta.url));
 const running = [];
@@ -53,10 +53,10 @@ const REFUSED = {
 test("numbers outside the US and Canada, and emergency, premium and unknown ones, are refused before dialing", async () => {
   const jobs = (await list(w)).length;
   for (const [to, reason] of Object.entries(REFUSED)) {
-    const res = await w.api("POST", "/jobs", { to, brief: "Say hello." });
+    const res = await w.api("POST", "/jobs", { to, brief: brief() });
     assert.equal(res.status, 400, to);
     assert.match(res.body.error, reason, to);
-    assert.deepEqual(await w.mcp("phonecall_start", { to, brief: "Say hello." }), { error: res.body.error }, to);
+    assert.deepEqual(await w.mcp("phonecall_start", { to, brief: brief() }), { error: res.body.error }, to);
   }
   assert.equal(w.dials, 0);
   assert.equal((await list(w)).length, jobs);
@@ -73,7 +73,7 @@ test("US, Canadian and toll-free numbers are dialed", async () => {
 
 // ---- Reservations ----
 
-const start = (on, options = {}) => on.api("POST", "/jobs", { to: "+14155550123", brief: "Say hello.", ...options });
+const start = (on, options = {}) => on.api("POST", "/jobs", { to: "+14155550123", brief: brief(), ...options });
 const held = async (on, c) => (await on.registry.reservations()).find((r) => r.id === c.id);
 const CALLS = /simultaneous call limit reached.*MAX_SIMULTANEOUS_CALLS/;
 const MINUTES = /daily call minutes limit reached.*DAILY_CALL_MINUTES/;
@@ -115,8 +115,8 @@ test("the HTTP API, MCP and CLI refuse a call with the same words", async () => 
   const { status: code, body } = await start(on);
   assert.equal(code, 429);
   assert.match(body.error, CALLS);
-  assert.deepEqual(await on.mcp("phonecall_start", { to: "+14155550123", brief: "Say hello." }), body);
-  const run = spawnSync(process.execPath, [CLI, "call", "+14155550123", "--brief", "Say hello."], { encoding: "utf8", timeout: 5000, env: { ...process.env, PHONECALL_URL: on.url, PHONECALL_TOKEN: TOKEN } });
+  assert.deepEqual(await on.mcp("phonecall_start", { to: "+14155550123", brief: brief() }), body);
+  const run = spawnSync(process.execPath, [CLI, "call", "+14155550123", "--brief-file", briefFile(brief())], { encoding: "utf8", timeout: 5000, env: { ...process.env, PHONECALL_URL: on.url, PHONECALL_TOKEN: TOKEN } });
   assert.equal(run.status, 1);
   assert.equal(run.stderr.trim(), `phonecall: ${body.error}`);
   assert.equal(on.dials, 0);
