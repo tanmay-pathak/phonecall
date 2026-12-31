@@ -6,6 +6,7 @@
     "phonecall": "cli/phonecall.mjs"
   },
   "scripts": {
+    "build": "npm run check",
     "check": "tsc --noEmit && tsc --noEmit -p web",
     "test": "node --test --test-timeout=180000 tests/*.test.mjs",
     "verify": "npm run check && npm test && wrangler deploy --dry-run",

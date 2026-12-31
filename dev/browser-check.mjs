@@ -610,10 +610,18 @@ async function checkCosts() {
   }
 }
 
-// The brief shows whole lines only, all of it can be read, and a question takes its place without changing the owner's choice.
+// The brief shows whole lines only and never ends on a heading, all of it can be read, and a question takes its place without changing the owner's choice.
 async function checkBrief() {
   const w = await startPreview();
   const SHORT = brief();
+  const WRAPPED = brief(
+    Object.fromEntries(
+      Object.entries(BRIEF).map(([name, value]) => {
+        const wrap = (text) => `${text} ${"Robin is free on weekday mornings, and would like Dr. Osei. ".repeat(3)}`.trim();
+        return [name, name === "facts" ? value.map((f) => ({ ...f, detail: wrap(f.detail) })) : Array.isArray(value) ? value.map(wrap) : value];
+      }),
+    ),
+  );
   const LONG = brief({ facts: Array.from({ length: 60 }, (_, i) => ({ label: `Fact ${i + 1}`, detail: "Robin is free on weekday mornings, and would like Dr. Osei." })) });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -642,6 +650,44 @@ async function checkBrief() {
       assert.ok(t.bottom <= t.dock && t.headScrolls <= 1, `the brief is clear of the dock at ${about}`);
       assert.equal(await more.isVisible(), t.hidden > 1, `a button when text is hidden at ${about}`);
       if (long) assert.ok(t.hidden > 1, `the long brief is cut at ${about}`);
+    };
+    // What can really be seen of the brief. Returns whether a heading had room but its first item didn't.
+    const checkEnd = async (page, height, at) => {
+      const t = await page.evaluate(async (height) => {
+        const frame = () => new Promise((r) => requestAnimationFrame(r));
+        while (innerHeight !== height) await frame();
+        await frame();
+        await frame();
+        const el = document.querySelector(".brief-text");
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        const { bottom } = el.getBoundingClientRect();
+        const lines = [];
+        const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        while (texts.nextNode()) {
+          const { parentElement: parent } = texts.currentNode;
+          const range = new Range();
+          range.selectNodeContents(texts.currentNode);
+          for (const r of range.getClientRects()) {
+            const middle = (r.top + r.bottom) / 2;
+            lines.push({ heading: !!parent.closest("h3"), shown: getComputedStyle(parent).visibility === "visible", top: middle - line / 2, end: middle + line / 2, text: texts.currentNode.data.slice(0, 40) });
+          }
+        }
+        const seen = lines.filter((l) => l.shown && l.top < bottom - 1.5);
+        return {
+          last: seen.at(-1),
+          bottom,
+          cut: seen.filter((l) => l.end > bottom + 1.5).length,
+          hidden: lines.length - seen.length,
+          button: document.querySelector(".brief-more").checkVisibility(),
+          hard: lines.some((l) => l.heading && !l.shown && l.end <= bottom + 1.5),
+        };
+      }, height);
+      const about = `${at}, ${height}px: ${JSON.stringify(t)}`;
+      assert.ok(t.last, `the brief shows something at ${about}`);
+      assert.ok(!t.last.heading, `the brief ends on a heading at ${about}`);
+      assert.equal(t.cut, 0, `whole lines at ${about}`);
+      assert.equal(t.button, t.hidden > 0, `a button when text is hidden at ${about}`);
+      return t.hard;
     };
     const checkDialog = async (button, expected) => {
       await button.focus();
@@ -708,6 +754,73 @@ async function checkBrief() {
         assert.equal(await short.isVisible(), false);
       }
     }
+
+    // Every place where the brief can be cut, reached from both sides. A step is less than a line.
+    const hard = {};
+    const sweep = async (name, id, width, from, to) => {
+      const at = `${name}, ${width}px wide`;
+      const page = await context.newPage();
+      page.on("pageerror", (e) => problems.push(e.message));
+      await page.setViewportSize({ width, height: from });
+      await page.goto(`${w.url}calls/${id}`);
+      await page.locator(".brief-goal").first().waitFor({ state: "attached" });
+      const details = page.locator("details.brief");
+      if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
+      const heights = Array.from({ length: Math.floor((to - from) / 20) + 1 }, (_, i) => from + i * 20);
+      const found = (hard[at] = []);
+      for (const height of [...heights, ...heights.toReversed()]) {
+        await page.setViewportSize({ width, height });
+        if (await checkEnd(page, height, at)) found.push(height);
+      }
+      assert.ok(found.length, `a heading had to be hidden at some height, ${at}`);
+      await page.close();
+    };
+    const swept = [];
+    for (const [name, about] of [["every part", BRIEF], ["wrapped", WRAPPED]]) {
+      const c = await startCall(w, undefined, about);
+      swept.push(c);
+      await Promise.all([[1440, 480, 1100], [900, 480, 1100], [390, 500, 950]].map((size) => sweep(name, c.id, ...size)));
+    }
+
+    // The same after the brief was out of sight while the window changed.
+    const [parts] = swept;
+    const height = hard["every part, 1440px wide"][0];
+    const resize = (height) => page.setViewportSize({ width: 1440, height });
+    await resize(1100);
+    await page.goto(`${w.url}calls/${parts.id}`);
+    await converse(parts);
+    await page.getByText("Okay, I've got Tuesday").waitFor();
+    if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
+    for (const [from, to] of [[1100, height], [height, 1100]]) {
+      await resize(from);
+      await checkEnd(page, from, "before closing");
+      await details.locator("summary").click();
+      await resize(to);
+      await settle();
+      await details.locator("summary").click();
+      assert.equal(await checkEnd(page, to, "opened again"), to === height);
+    }
+    await details.locator("summary").click();
+    await parts.say("Said while the brief was closed.");
+    await page.getByText("Said while the brief was closed.").waitFor();
+    await resize(height);
+    await parts.say("Said after the window changed.");
+    await page.getByText("Said after the window changed.").waitFor();
+    await details.locator("summary").click();
+    assert.ok(await checkEnd(page, height, "opened after the call went on"));
+    await details.locator("summary").click();
+    await parts.say("Said while it was closed again.");
+    await page.getByText("Said while it was closed again.").waitFor();
+    await details.locator("summary").click();
+    assert.ok(await checkEnd(page, height, "opened again at the same size"));
+    await ask(parts, QUESTION, 0);
+    await short.waitFor();
+    await resize(height);
+    await page.getByLabel("Your answer").fill("Yes.");
+    await page.getByRole("button", { name: "Send answer" }).click();
+    await details.waitFor();
+    assert.ok(await checkEnd(page, height, "after a question"));
+
     const c = await startCall(w, undefined, LONG);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${w.url}calls/${c.id}`);
@@ -730,7 +843,7 @@ async function checkBrief() {
     await jump.click({ timeout: 2000 });
     await until("the newest line", async () => (await fromEnd()) < 80);
     assert.deepEqual(problems, []);
-    step("the brief never shows part of a line, can be read in full by mouse and keyboard, and comes back as it was after a question");
+    step("the brief never shows part of a line or ends on a heading, can be read in full by mouse and keyboard, and comes back as it was after a question");
   } finally {
     await w.stop();
   }

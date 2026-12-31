@@ -46,7 +46,8 @@ export default {
 
     if (root === "app") return handleApp(req, env, url);
     if (root !== "jobs" && root !== "mcp" && root !== "brief") return (await servePage(req, env, url)) ?? new Response("not found", { status: 404 });
-    if (!safeEqual(req.headers.get("authorization") ?? "", `Bearer ${env.PHONECALL_TOKEN}`)) return json({ error: "unauthorized" }, 401);
+    // Without the check for a token, "Bearer undefined" would be accepted when none is set.
+    if (!env.PHONECALL_TOKEN || !safeEqual(req.headers.get("authorization") ?? "", `Bearer ${env.PHONECALL_TOKEN}`)) return json({ error: "unauthorized" }, 401);
     if (root === "mcp") return handleMcp(req, env, url.origin);
 
     if (root === "brief") {

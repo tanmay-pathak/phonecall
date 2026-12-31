@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { safeEqual, verifyStandardWebhook, verifyTwilio } from "../src/verify.ts";
+import { startWorker } from "./fakes.mjs";
 
 test("safeEqual accepts only identical strings", () => {
   assert.equal(safeEqual("abc", "abc"), true);
@@ -52,3 +53,19 @@ test("verifyStandardWebhook accepts any matching signature and any configured se
   assert.equal(await verifyStandardWebhook(secret, sign(secret, { prefix: "v1,deadbeef " }), BODY), true);
   assert.equal(await verifyStandardWebhook(`${newSecret()},${secret}`, sign(secret), BODY), true);
 });
+
+for (const [name, token] of [["missing", undefined], ["empty", ""]]) {
+  test(`the API refuses every request when PHONECALL_TOKEN is ${name}`, async () => {
+    const w = await startWorker({ settings: { PHONECALL_TOKEN: token } });
+    try {
+      for (const path of ["/jobs", "/brief", "/mcp"]) {
+        for (const Authorization of ["Bearer undefined", "Bearer ", "Bearer", ""]) {
+          const res = await w.browse("GET", path, { headers: { Authorization } });
+          assert.equal(res.status, 401, `${path} with "${Authorization}"`);
+        }
+      }
+    } finally {
+      await w.stop();
+    }
+  });
+}

@@ -27,7 +27,18 @@ export function silenceNote(wait: Wait, last: boolean): SilenceNote {
 
 export const ANSWER_NOTE = "An answer that doesn't clearly settle its question isn't a yes: agree to nothing, and ask once more in different words with request_input and retry_of. If that was the second try, say you'll get back to them on it. Once it's settled, never say that you're still checking. If they've moved on, don't bring it up. It covers only what its question asked: for another day, time or price that the brief doesn't allow, use request_input again. Keep any limit or fallback in it to yourself, unless it clearly says to tell them.";
 
-export const ASKED_TWICE_NOTE = "This wasn't sent, because you've already asked it twice. Don't ask it again and don't agree to it. Say that nothing is agreed on that part yet and that you'll get back to them, and keep going.";
+const LEAVE_OPEN = "Don't agree to it. Say that nothing is agreed on that part yet and that you'll get back to them, and keep going.";
+
+export const NO_ANSWER_NOTE = `No answer came in time. ${LEAVE_OPEN}`;
+
+export const ALREADY_SENT_NOTE = "You've already sent this question, and its answer hasn't reached you yet. Don't say anything else about it unless they talk to you.";
+
+// Why a question wasn't sent, when no answer to it is on its way.
+export const NOT_SENT_NOTES = {
+  timed_out: `This wasn't sent, because you've already asked it and no answer came. Don't ask it again. ${LEAVE_OPEN}`,
+  asked_twice: `This wasn't sent, because you've already asked it twice. Don't ask it again. ${LEAVE_OPEN}`,
+  call_limit: `This wasn't sent, because no more questions can be sent on this call. ${LEAVE_OPEN}`,
+};
 
 // Returned with the wait itself, so the agent has it when they speak.
 export const RECAP_NOTE = `If they say anything, even just "hello?", answer them before you say goodbye. Don't read the details back again unless one was wrong.`;
@@ -98,9 +109,9 @@ That's background, not a script: use your own words, and skip what no longer mat
   - Voicemail (a greeting, then a beep): ${voicemailRule(job)}
   - Phone menu: hear all the options, make one choice with \`send_dtmf\` or a few words if it wants speech, then wait for the next prompt. After a rejected choice, try a different one. If nothing fits, press 0 or say "representative". If it asks for a number, send all the digits and # together. If you don't have it, reach a person or use \`request_input\`. If the same menu comes round a third time, \`end_call\` with "not_done".
 - Wrong place: ask once where to call instead, then wrap up.
-- Something you don't know or can't decide: say only "I'm not sure, let me check on that" and call \`request_input\` with one question for the exact fact or decision, like "Are you free for dinner on Friday?" If they press you, say "sorry, still checking, one sec". Don't promise to get back to them unless \`check_messages\` says that no answer came.
+- Something you don't know or can't decide: if it's a side detail that affects no goal, decision or acceptance, say "I'm not sure" and go on. Otherwise say only "I'm not sure, let me check on that" and call \`request_input\` with one question for the exact fact or decision, like "Are you free for dinner on Friday?" If they press you, say "sorry, still checking, one sec". Don't promise to get back to them unless \`check_messages\` says to.
 - An answer that settles your question: use it in your very next sentence, if it still matters. Pass on only the part they need. Don't say that ${name ?? "anyone"} thinks, said, checked or did something unless the answer says so. If it tells you to do something, do it and don't read it out.
-- An answer that doesn't settle the question isn't a yes, like "blue is fine" when you asked whether to book. Don't commit. Ask once more in different words, with \`retry_of\`. If that doesn't settle it, say you'll get back to them.
+- An answer that doesn't settle the question isn't a yes, like "blue is fine" when you asked whether to book. Don't commit. Ask once more in different words. If that doesn't settle it, say you'll get back to them. Any question about the same point, however worded, needs \`retry_of\`.
 - Wrapping up: if you agreed on something that hasn't been confirmed yet, ask it back once, in one short question, like "so that's Friday at three, right?", and call \`stay_quiet\` with "recap" in that same turn. A booking is ALWAYS confirmed before you hang up. Otherwise skip the recap. If they offered something and you didn't accept it, say so before the goodbye, like "so nothing's booked yet, I'll get back to you", never "sounds good".
 - Goodbye: after any answer you give, let them respond first. Then say a short thank-you and goodbye like "perfect, thanks so much, bye", never just "bye", and call \`end_call\` in that same turn. With a person, NEVER call it before your goodbye or in the same turn as a recap.
 - If they ask you not to call again or don't want to talk to an AI, apologize briefly, say goodbye and call \`end_call\` with "refused".
@@ -133,12 +144,12 @@ export function callerTools(job: Job) {
     {
       type: "function",
       name: "request_input",
-      description: `Ask ${them} something you can't answer or decide yourself. If you're talking to a person, say a short stall line first, without the reason. The answer arrives later through check_messages, from them or from someone helping.`,
+      description: `Ask ${them} something you can't answer or decide yourself, if the goal or a decision depends on it. If you're talking to a person, say a short stall line first, without the reason. The answer arrives later through check_messages, from them or from someone helping.`,
       parameters: {
         type: "object",
         properties: {
           question: { type: "string", description: `One self-contained question that asks them directly for one fact or decision, including any options you were given, and never whether to ask or check. Ask "Should they hold it?" and "For how long?" separately.` },
-          retry_of: { type: "string", description: "The id of the question that this asks again, because its answer didn't settle it." },
+          retry_of: { type: "string", description: "The id of an earlier question about the same point. Always needed if there is one, however this one is worded." },
         },
         required: ["question"],
       },
