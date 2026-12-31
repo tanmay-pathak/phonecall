@@ -343,6 +343,7 @@ export class CallJob extends DurableObject<Env> {
       to: input.to,
       brief: input.brief,
       principal: input.principal || env.PRINCIPAL_NAME || "",
+      principalGiven: !!input.principal,
       agentName: env.AGENT_NAME || "Alex",
       voice: env.VOICE || "altair",
       maxMinutes: clamp(input.maxMinutes ?? 10, 1, 30),
@@ -693,7 +694,7 @@ export class CallJob extends DurableObject<Env> {
         instructions: callerInstructions(job),
         voice: job.voice,
         turn_detection: { type: "server_vad" },
-        tools: callerTools(job.principal),
+        tools: callerTools(job),
       },
     });
     // The callee usually said "hello" before the bridge connected; open if they don't speak again.

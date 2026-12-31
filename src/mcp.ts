@@ -4,7 +4,7 @@ import { job, registry, startJob, waitForTurn } from "./jobs";
 import type { Env } from "./types";
 
 // Minimal stateless MCP server (Streamable HTTP, JSON responses only).
-const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally. It gives its name and who it is calling for. It says that it is an AI whenever someone asks, but not unprompted. Some places require disclosure at the start of a call: if you need it, set disclose_ai.
+const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally. It opens with a plain request, like any person would, and gives a name only when asked or when the task needs one. Call screening and voicemail get its name. It says that it is an AI whenever someone asks, but not unprompted. Some places require disclosure at the start of a call: if you need it, set disclose_ai.
 1. phonecall_start with the number and a structured brief. Think the call through first: the caller knows only what the brief says, and never guesses. If something is missing, no call is placed and you get back the questions to answer.
 2. phonecall_watch until it returns. "input_request": the agent is on the line waiting for your answer, so reply within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
 Use simulate (a persona) for a test call where a second AI plays the other side and nobody is dialed.
@@ -24,7 +24,7 @@ const TOOLS = [
       properties: {
         to: { type: "string", description: "US or Canadian number to call in E.164 form, like +14155550100. Omit when simulating." },
         brief: BRIEF_SCHEMA,
-        for: { type: "string", description: "Who the call is on behalf of (defaults to the server's PRINCIPAL_NAME)." },
+        for: { type: "string", description: "The real name of the person the call is for, never a placeholder like \"a customer\". Optional. The caller says it only if asked, when the task needs it, or to call screening and voicemail. If you leave it out, the caller asks you before it tells anyone who the call is for. If the name must not be said, put it in the brief's private list." },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
         voicemail: {

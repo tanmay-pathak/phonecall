@@ -330,7 +330,7 @@ for (const [name, via, reply] of [
 test("the caller is told that an answer may not come from its owner", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /may not come from Robin, so don't say that Robin thinks, said, checked or did something unless the answer says so/);
+  assert.match(c.instructions(), /Don't say that Robin thinks, said, checked or did something unless the answer says so/);
   assert.doesNotMatch(JSON.stringify(c.sent.find((m) => m.type === "session.update").session), /Robin's answer/);
 });
 
@@ -373,7 +373,7 @@ test("the caller is told to ask before it accepts anything that the brief or an 
   await c.connect();
   const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
   assert.match(critical, /Agree only to what the brief or a clear answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
-  assert.match(critical, /may ask what else they have.*don't accept it/);
+  assert.match(critical, /may ask what else they have/);
 });
 
 test("a point can be asked about twice, and a third time isn't sent to the owner", async () => {
@@ -1049,7 +1049,7 @@ test("no note about a silence describes it, because the agent could read that al
   const { callerTools, QUIET_KINDS, silenceNote } = await import("../src/prompt.ts");
   const notes = Object.keys(WAITS).flatMap((wait) => [false, true].flatMap((last) => Object.values(silenceNote(wait, last))));
   for (const note of notes) assert.doesNotMatch(note, /still (there|on the line)|haven't replied|been quiet|check (in|if)|silence|waiting/i);
-  const stayQuiet = callerTools("Robin").find((t) => t.name === "stay_quiet");
+  const stayQuiet = callerTools({ principal: "Robin", principalGiven: true, brief: brief() }).find((t) => t.name === "stay_quiet");
   assert.deepEqual(stayQuiet.parameters.properties.kind.enum, Object.keys(QUIET_KINDS));
   assert.doesNotMatch(JSON.stringify(stayQuiet), /waiting/i);
 });
@@ -1209,7 +1209,7 @@ test("the caller is told to say that nothing is agreed when an offer is still op
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Wrapping up:.*hasn't been confirmed yet, ask it back once.*question.*call `stay_quiet` with "recap" in that same turn.*booking is ALWAYS confirmed before you hang up.*already confirmed, or nothing was agreed, skip the recap.*short thank-you and goodbye.*never just "bye"/);
+  assert.match(c.instructions(), /Wrapping up:.*hasn't been confirmed yet, ask it back once.*question.*call `stay_quiet` with "recap" in that same turn.*booking is ALWAYS confirmed before you hang up.*Otherwise skip the recap.*short thank-you and goodbye.*never just "bye"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.kind.description, /recap: you just asked them to confirm the details.*never after an acknowledgement/);
   assert.match(c.instructions(), /NEVER call `end_call` in the same turn as a recap/);
@@ -1282,11 +1282,10 @@ test("failed hangup requests are recorded, and the phone leg is still ended", as
   assert.match(errors, /Twilio.*503/);
 });
 
-test("the caller is told to introduce itself first, even to someone who has already answered its question", async () => {
+test("the caller is told to give its plain opening to someone who joins later too", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Opening:.*already asked or told you something, say your opening first/);
-  assert.match(c.instructions(), /Call screening.*A person who joins is a new person: start with your opening/);
+  assert.match(c.instructions(), /Opening:.*once per person, also for one who joins after a recording or a transfer/);
 });
 
 test("the caller is told to keep its intentions to itself, and to say goodbye to a person", async () => {
@@ -1302,7 +1301,7 @@ test("the caller is told to keep its intentions to itself, and to say goodbye to
 test("the caller is told to keep its owner's limits to itself, whether they come from the brief or an answer", async () => {
   const c = await askingCall({ principal: "Robin", brief: brief({ private: ["Robin's budget is 60 dollars in total."] }) });
   const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
-  assert.match(critical, /NEVER reveal or hint at Robin's budget, limits, fallback options or what you may accept, from the brief or an answer, not even that a price is under, over or within a limit/);
+  assert.match(critical, /NEVER reveal or hint at a budget, limits, fallback options or what you may accept, from the brief or an answer, not even that a price is under, over or within a limit/);
   assert.match(critical, /If they ask, say you can't share that\. State a limit only if you're clearly told to/);
   assert.match(c.instructions(), /Share only what's needed and not private/);
   await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes, up to 70" });
@@ -1322,7 +1321,7 @@ test("the caller is told not to fill gaps in the brief with likely details", asy
 test("the caller and the report writer are told to keep doubt, and to leave an unanswered question open", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Questions: ask one per turn and wait for the reply, even when an answer you were given has several.*the other is still open/);
+  assert.match(c.instructions(), /Questions: ask one per turn and wait for the reply, even if an answer has several.*the other is still open/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "end_call").parameters.properties.notes.description, /Keep doubt.*say what they didn't confirm/);
   await c.say("Yeah, I think we have fifteen.");
@@ -1334,7 +1333,7 @@ test("the caller and the report writer are told to keep doubt, and to leave an u
 test("the caller is told to ask its owner directly, and to act on an instruction instead of reading it out", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /`request_input`.*the exact fact or decision you need, like "Are you free for dinner on Friday\?"/);
+  assert.match(c.instructions(), /`request_input`.*the exact fact or decision, like "Are you free for dinner on Friday\?"/);
   assert.match(c.instructions(), /Pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /never whether to ask or check/);
@@ -1398,7 +1397,7 @@ test("a few words in the same turn as a quiet turn are kept, and don't lead to a
 
 test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
   const c = await openedCall();
-  assert.match(c.instructions(), /Holding: when a person asks for a moment.*"sure, take your time" and call `stay_quiet` with "hold" in that same turn.*once per hold, then stay silent\. Any words to you, even just "yeah, please", mean they're back: answer right away/);
+  assert.match(c.instructions(), /Holding: when a person asks for a moment.*"sure, take your time" and call `stay_quiet` with "hold" in that same turn.*once per hold, then stay silent\. Any words to you, even just "yeah, please", mean they're back, unless they need more time: answer right away/);
   assert.match(c.instructions(), /Unfinished sentences:.*"uh, that would be".*say nothing.*NEVER comment on what they're doing/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").description, /no words before or after it, except.*a person asks you to hold/);

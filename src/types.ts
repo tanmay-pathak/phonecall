@@ -41,7 +41,10 @@ export interface Job {
   to: string;
   // Text in jobs from before briefs had fields.
   brief: Brief | string;
+  // Who the call is for. The server's default name if the call didn't say, and empty without either.
   principal: string;
+  // Whether the call itself said who it is for. The caller isn't told the default name, so it can't say it.
+  principalGiven?: boolean;
   agentName: string;
   voice: string;
   maxMinutes: number;

@@ -43,6 +43,12 @@ function parseVoicemail({ voicemail: action, voicemail_message: text }: StartReq
   return { voicemail: { action: "message", text: text.trim() } };
 }
 
+// Words that a calling AI puts in place of a name. Said aloud, "I'm calling for a customer" gives the caller away.
+const PLACEHOLDER =
+  /^((an?|the|my|our|your|this|another) )?((new|regular|potential|prospective|private|valued|existing) )*(customer|client|guest|patient|user|person|individual|owner|homeowner|principal|caller|buyer|friend|boss|member|account holder|business|company|someone|somebody|anyone|me|myself|us|name|none|unknown|anonymous|n\/?a|tbd)s?( else| of (mine|ours|yours))?\W*$/i;
+// "a hungry diner", but not "An Nguyen".
+const DESCRIPTION = /^([Aa]n?|[Ss]ome|[Oo]ne of) [a-z]/;
+
 type Refused = { error: string; status: number };
 
 // Reads a request without starting anything, and reports everything that is wrong with it at once.
@@ -54,7 +60,9 @@ function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { ca
   const refused = simulate || (!numberNeeded && input.to === undefined) ? null : refusedNumber(input.to);
   if (refused) problems.push(refused);
   if (simulate && !env.SIM_NUMBER) problems.push("simulated calls need a SIM_NUMBER; run npm run setup again with simulation on");
-  if (!input.principal && !env.PRINCIPAL_NAME) problems.push("say who the call is for: pass `for`, or set the PRINCIPAL_NAME secret");
+  const principal = typeof input.principal === "string" ? input.principal.trim().replace(/\s+/g, " ") : "";
+  if (input.principal != null && typeof input.principal !== "string") problems.push("for: who is the call for? Send their name as text, or leave it out.");
+  else if (PLACEHOLDER.test(principal) || DESCRIPTION.test(principal)) problems.push(`for: who exactly is the call for? "${principal}" isn't a name. Give their real name, or leave it out.`);
   const parsed = parseBrief(input.brief);
   if ("problems" in parsed) problems.push(...parsed.problems);
   if (!Number.isFinite(Number(input.max_minutes ?? 10))) problems.push("max_minutes must be a number");
@@ -67,7 +75,7 @@ function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { ca
     call: {
       to: simulate ? "simulated" : (input.to ?? ""),
       brief: parsed.brief,
-      principal: input.principal,
+      principal: principal || undefined,
       maxMinutes: input.max_minutes,
       answerTimeoutSec: input.answer_timeout,
       simulate,

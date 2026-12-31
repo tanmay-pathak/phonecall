@@ -21,7 +21,7 @@ const FIELDS: Record<keyof Brief, Field> = {
   who: { kind: "text", about: "The business or person being called, and what they are.", ask: `who are you calling, and what are they? For example, "Pine Street Drywall, a drywall contractor".` },
   goal: {
     kind: "text",
-    about: "Why you're calling, as one plain sentence that could be said aloud as the opening request.",
+    about: "Why you're calling, as one plain sentence that could be said aloud as the opening request. No introduction, and no \"on behalf of\".",
     ask: `why are you calling, in one plain sentence that could be said aloud? For example, "I'm after a rough price to insulate and drywall a garage."`,
   },
   done: { kind: "text", about: "What a finished call looks like.", ask: `what has to be true for the call to be finished? For example, "They gave a rough price, or said that they need to see it first."` },
@@ -30,7 +30,7 @@ const FIELDS: Record<keyof Brief, Field> = {
   unknowns: { kind: "list", about: "Things they may well ask that you don't know.", ask: "what might they ask that you don't know? Ask the person you're calling for." },
   may_agree: { kind: "list", about: "What the caller may commit to by itself, with bounds.", ask: "what may the caller commit to without checking, and up to what price, date or amount?" },
   must_refuse: { kind: "list", about: "Hard limits. The caller refuses these on the spot, without checking.", ask: "what must the caller refuse on the spot?" },
-  private: { kind: "list", about: "Things the caller may know but must never say or hint at, such as a budget ceiling.", ask: "what must the caller never say or hint at, such as a budget ceiling?" },
+  private: { kind: "list", about: "Things the caller may know but must never say or hint at, such as a budget ceiling or the name of the person the call is for.", ask: "what must the caller never say or hint at, such as a budget ceiling?" },
   check_when: { kind: "list", about: "Situations in which the caller stops and asks you.", ask: "when should the caller stop and check with you?" },
 };
 const NAMES = Object.keys(FIELDS) as (keyof Brief)[];

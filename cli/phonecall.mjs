@@ -20,7 +20,8 @@ const HELP = `phonecall: have a voice agent make a phone call for you
 call options
   --brief-file <path>      the brief, as JSON. Use - for stdin, or pipe the JSON in
   --check                  only check the brief: nobody is dialed and nothing is spent
-  --for <name>             who the call is for (default: the server's PRINCIPAL_NAME)
+  --for <name>             the real name of the person the call is for. The caller opens with a plain request,
+                           and says this name only if asked or needed (default: it checks with you if asked)
   --max-minutes <n>        hard limit on call length (default 10)
   --answer-timeout <sec>   how long the caller waits for a reply to a question (default 60)
   --voicemail <action>     hangup, or message to leave one worded from the brief (default: hangup)

@@ -1,6 +1,6 @@
 # phonecall
 
-Let your agent make phone calls. A Grok Voice agent places the call through Twilio, gives its name, says that it is calling for you, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
+Let your agent make phone calls. A Grok Voice agent places the call through Twilio, asks for what you need the way a person would, and talks in a natural voice. When it needs a decision, it asks your agent mid-call and keeps the line open. When the call ends, you get a summary and the full transcript.
 
 ![How an agent makes a phone call](media/how-it-works.png)
 
@@ -183,7 +183,7 @@ The list prices are in `src/prices.ts`, with their sources and the date they wer
 `call` also takes these options:
 
 - `--brief-file` is the path of the [brief](#writing-a-brief). Use `-` for stdin, or leave it out and pipe the JSON in.
-- `--for` sets who the call is for.
+- `--for` gives the real name of the person the call is for. It's optional. See [Names](#names).
 - `--max-minutes` caps the call length (default 10). The call reserves this many minutes of the [daily limit](#calling-limits).
 - `--answer-timeout` sets how many seconds the caller waits for an answer (default 60).
 - `--voicemail` is `hangup` or `message`. See [Voicemail](#voicemail).
@@ -262,6 +262,18 @@ The caller is told to ask you before it agrees to anything outside the brief. Yo
 
 These are instructions to a voice model, and code can't enforce them. The model that writes the report is told to compare what was agreed with the brief and your answers, and to mark anything else with `Not approved:`, so you can call back and correct it. It also lists facts that the caller may have made up under `unsupported_facts`, or an empty list. That is a model's judgment, so check them against the transcript.
 
+### Names
+
+The caller opens with a short greeting and the request, like "Hi, I'm after a rough price to insulate and drywall a garage." It doesn't say its name or who it is calling for.
+
+- It gives a name when someone asks or the task needs one, such as a booking. Put the name for a booking or an account in `facts`.
+- If someone asks who is calling, it says "I'm Alex". It says who the call is for only if they ask that, or the task needs it.
+- Call screening and a voicemail get its name, and who the call is for if you set `--for`.
+- If you leave out `--for`, the caller asks you before it tells anyone who the call is for. A placeholder such as "a customer" is refused.
+- To keep the name secret, add "the name of the person the call is for" to `private`. The caller then says that it would rather not give a name.
+
+Over MCP the field is `for`, and over HTTP it is `principal`.
+
 ## Voicemail
 
 Choose what happens on voicemail for each call. Only these options decide it. The brief can't. The MCP and HTTP fields are `voicemail` and `voicemail_message`.
@@ -269,7 +281,7 @@ Choose what happens on voicemail for each call. Only these options decide it. Th
 | Options | What the caller does |
 | --- | --- |
 | None, or `--voicemail hangup` | Hangs up without a message |
-| `--voicemail message` | Leaves a short message worded from the brief, with the caller's name and who it is calling for |
+| `--voicemail message` | Leaves a short message worded from the brief, with the caller's name, and who it is calling for if you set `--for` |
 | `--voicemail-message "…"` | Leaves your text word for word, up to 1000 characters |
 
 Your own text is spoken as written, so say in it who is calling. If you need to disclose that the caller is an AI, say that in it too.
@@ -300,7 +312,7 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 | `XAI_API_KEY` | Your xAI API key |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Your Twilio credentials |
 | `TWILIO_PHONE_NUMBER` | The number calls come from |
-| `PRINCIPAL_NAME` | Who calls are made for, by default |
+| `PRINCIPAL_NAME` | Your name, for reports. The caller isn't told it, so it can't say it |
 | `PHONECALL_TOKEN` | The bearer token for the API, CLI and MCP |
 | `SIP_USERNAME`, `SIP_PASSWORD`, `XAI_WEBHOOK_SECRET`, `SIM_NUMBER` | Created by setup for the xAI SIP connection |
 
@@ -354,7 +366,7 @@ Deploy between calls, because a deploy can hang up a live call.
 ## Good to know
 
 - A call [costs](#what-a-call-cost) about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening, recording or both add about $0.0044, unless you turn off [listening](#turn-listening-off) and [recording](#recordings).
-- The caller introduces itself by name and says who it is calling for. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
+- The caller opens with a plain request, and gives [names](#names) only when asked or when they are needed. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. Use `--disclose-ai` to have the caller say it. A request in the brief isn't reliable. Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 
