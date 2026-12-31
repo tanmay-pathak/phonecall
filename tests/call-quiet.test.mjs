@@ -39,7 +39,7 @@ test("a few words in the same turn as a quiet turn are kept, and don't lead to a
 test("the caller is told to answer a person who asks it to hold, once, and otherwise to stay silent", async () => {
   const c = await openedCall();
   assert.match(c.instructions(), /ask you to hold, say a word or two and `stay_quiet` with "hold"/);
-  assert.match(c.instructions(), /stop mid-sentence, `stay_quiet` with "pause"/);
+  assert.match(c.instructions(), /half a sentence means they're thinking: `stay_quiet` with "pause"/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "stay_quiet").description, /Say nothing before or after it, except.*a person asks you to hold.*Never use it to avoid a person's question or hello/);
 });

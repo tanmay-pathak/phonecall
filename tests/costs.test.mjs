@@ -139,6 +139,9 @@ test("there is no line for a copy of the audio that Twilio never sent", async ()
 test("the text sent to the voice model is counted, but not tool results, and its raw usage is kept", async () => {
   const c = await w.call({ summary }, { record: false });
   await c.connect();
+  await until("the hello", () => c.prompts() === 1);
+  await c.say("Hello?");
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Hi, I'd like to order a pizza." });
   c.voice({ type: "response.done", response: { usage: { billable_audio_seconds: 7 } } });
   c.tool("check_messages", "{}");
   await until("the tool result", () => c.outputs().length === 1);
@@ -150,7 +153,8 @@ test("the text sent to the voice model is counted, but not tool results, and its
   await c.twilio("completed", { CallDuration: "60" });
   await c.done();
   const texts = line(await settled(c), "Text sent to the voice model");
-  assert.deepEqual([texts.state, texts.micros], ["estimated", 4000]);
+  // One with the hello, and one with the answer.
+  assert.deepEqual([texts.state, texts.micros], ["estimated", 8000]);
   const { voiceUsage } = (await c.api("GET", `/jobs/${c.id}`)).body;
   assert.deepEqual(voiceUsage.map(({ role, usage }) => [role, usage]), [["agent", { billable_audio_seconds: 7 }]]);
 });

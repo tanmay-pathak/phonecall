@@ -331,6 +331,7 @@ test("an answer that the caller could use isn't reported as late", async () => {
 
 test("an answer isn't called delivered if they hang up before the caller says it", async () => {
   const c = await waitingCall();
+  c.holdTurns = true;
   const reply = answerQ1(c);
   await until("the answer", () => c.answersGiven().length === 1);
   await c.twilio("completed");
@@ -451,7 +452,7 @@ test("failed hangup requests are recorded, and the phone leg is still ended", as
 test("the caller is told to give its plain opening to someone who joins later too", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Open with a quick hi and what you're after.*Do it afresh for each new person/);
+  assert.match(c.instructions(), /^- Opening: .*Each new person, like after a transfer, gets the same, never longer/m);
 });
 
 test("the caller is told to keep its intentions to itself, and to say goodbye to a person", async () => {
@@ -468,7 +469,7 @@ test("the caller is told to keep its owner's limits to itself, whether they come
   const c = await askingCall({ principal: "Robin", brief: brief({ private: ["Robin's budget is 60 dollars in total."] }) });
   assert.match(c.instructions(), /NEVER reveal or hint at a limit, a fallback or anything private/);
   assert.match(c.instructions(), /PRIVATE, never say or hint at:\n- Robin's budget is 60 dollars in total\./);
-  assert.match(c.instructions(), /give a detail only when it comes up/);
+  assert.match(c.instructions(), /Answer just what they asked, with one or two facts/);
   await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes, up to 70" });
   await until("the answer", () => c.answersGiven().length === 1);
   assert.match(c.outputs().at(-1).note, /Keep any limit or fallback in it to yourself unless it says to share it/);
@@ -477,7 +478,7 @@ test("the caller is told to keep its owner's limits to itself, whether they come
 test("the caller is told not to fill gaps in the brief with likely details", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /Every fact and name comes from the brief or an answer\. NEVER fill one in/);
+  assert.match(c.instructions(), /Every fact, name and count comes from the brief or an answer\. NEVER fill one in/);
   assert.match(c.instructions(), /react to what they said, stall like anyone would, and call `request_input`/);
 });
 

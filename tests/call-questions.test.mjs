@@ -81,7 +81,7 @@ test("a question that gets no answer tells the agent not to agree, and isn't pre
 test("the caller is told to ask before it accepts anything that the brief or an answer doesn't allow", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /comes from the brief or an answer.*\n- Agree only to what those clearly allow\. For any other day, time, price or extra, call `request_input` first\. NEVER pay, give card details or sign up unless the brief says you may/);
+  assert.match(c.instructions(), /comes from the brief or an answer.*\n- .*\n- Agree only to what those clearly allow\. For any other day, time, price or extra, call `request_input` first\. NEVER pay, give card details or sign up unless the brief says you may/);
 });
 
 test("a point can be asked about twice, and a third time isn't sent to the owner", async () => {
