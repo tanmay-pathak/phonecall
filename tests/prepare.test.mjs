@@ -319,7 +319,7 @@ for (const [name, answer] of [
     w.preparing.answer = answer;
     const start = Date.now();
     const text = await w.call({}, { brief: TABLE });
-    // Two tries of 4 seconds each, and timers run 20 times faster here.
+    // 8 seconds in all, and timers run 20 times faster here.
     assert.ok(Date.now() - start < 3000);
     assert.equal(text.dials, 1);
     assert.match(text.started.body.warnings.join(), /couldn't be prepared/);

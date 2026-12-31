@@ -224,7 +224,8 @@ test("headings sort a text into the fields", () => {
   for (const text of [LINES, PARAGRAPH]) {
     const b = read(text);
     assert.deepEqual(b.questions.map((q) => q.replace(/\.$/, "")), ["What the work costs, with materials", "How soon they can start"]);
-    assert.deepEqual(b.facts.map((f) => f.label), ["Size", "Detail", "Detail", "Limit"]);
+    assert.deepEqual(b.facts.map((f) => f.label), ["Size", "Detail", "Detail"]);
+    assert.deepEqual(b.guidance, ["Limit: Weekdays only."]);
     assert.deepEqual([b.done, b.may_agree.length, b.must_refuse.length, b.check_when.length], ["they gave a price range and a start date.", 1, 1, 1]);
   }
   assert.equal(read("Find out when they close.").goal, "Find out when they close.");
@@ -259,15 +260,13 @@ test("words in place of a name never reach the caller, and there is a warning", 
 
 // ---- Time and requests ----
 
-test("a try gets more time for a longer input, and all tries together get 10 seconds", () => {
-  assert.ok(tryTime(0) >= 4000 && tryTime(2000) > tryTime(100) && tryTime(4500) > tryTime(2000));
-  assert.equal(tryTime(50_000), 10_000);
-  for (const length of [0, 2000, 4500, 8000]) assert.ok(tryTime(length) + tryTime(length, tryTime(length)) <= 10_000);
-  assert.equal(tryTime(100, 300), 9_700, "a quick failure leaves the rest");
-  assert.equal(tryTime(100, 9_500), 0, "too little is left");
+test("the first try may use all of the time, and a second gets only what is left", () => {
+  const total = tryTime(0);
+  assert.ok(total > 6000 && total <= 10_000);
+  assert.deepEqual([tryTime(300), tryTime(total - 500), tryTime(total)], [total - 300, 0, 0]);
 });
 
-test("a timeout is tried again only if enough time is left, and a quick failure always is", async () => {
+test("a timeout isn't tried again, and a quick failure is", async () => {
   const tries = async (brief, answer) => {
     w.preparing.answer = answer;
     const start = w.preparing.requests.length;
@@ -276,7 +275,7 @@ test("a timeout is tried again only if enough time is left, and a quick failure 
     return w.preparing.requests.length - start;
   };
   const long = `${STORY} ${STORY} ${STORY}`.slice(0, 7000);
-  assert.deepEqual([await tries(FENCE, never), await tries(long, never), await tries(long, status(500))], [2, 1, 2]);
+  assert.deepEqual([await tries(FENCE, never), await tries(long, never), await tries(long, status(500))], [1, 1, 2]);
 });
 
 test("a complete object of 4,500 characters makes no request, and still gets what code does", async () => {
@@ -292,4 +291,153 @@ test("a complete object of 4,500 characters makes no request, and still gets wha
   const { must_refuse: _none, ...partial } = sent;
   await w.api("POST", "/brief/check", { brief: partial });
   assert.equal(w.preparing.requests.length, start + 1, "without a word on limits it isn't complete");
+});
+
+test("the model is asked for every field only when the input is short and has no headings", async () => {
+  const asked = async (sent) => {
+    await w.api("POST", "/brief/check", { brief: sent });
+    return ["may_agree", "facts", "unknowns", "goal", "who"].filter((field) => w.preparing.requests.at(-1).messages[0].content.includes(`"${field}":`));
+  };
+  const few = ["unknowns", "goal", "who"];
+  assert.equal((await asked(FENCE)).length, 5);
+  for (const sent of [STORY, LINES, CAPITALS, "Facts: 40 feet long\nGoal: Get a quote for a fence.", { goal: STORY }]) assert.deepEqual(await asked(sent), few);
+});
+
+// ---- Capital headings, instructions and permissions ----
+
+const CAPITALS = `You are calling Oak Lane Walls in Riverton (drywall contractor) for Robin, a homeowner, to get two prices for a garage. This is price gathering only.
+
+GET THESE TWO PRICES, each including labour, materials and tax:
+1. Insulating the two outside walls and the ceiling
+2. Hanging and finishing the drywall, ready to paint
+
+Keep the two prices separate. If they give one combined number, ask how much is for each.
+If they can't give a price by phone, ask what they need to give one.
+
+THE GARAGE
+- Size: about 400 square feet
+- The walls are open studs, and the ceiling is 9 feet high.
+- The address is 12 Elm Street.
+
+THEN ASK BRIEFLY
+- How soon they could start
+- How long the work takes
+
+PLANS AND EMAIL
+If they want the plans, get their email address and read it back once. Do not say Robin will send them.
+
+LIMITS
+- This is only a question: don't place an order.
+- If they offer another day or time, or want a deposit, check before agreeing.
+- Up to $60 in total is fine for a visit.
+- Weekdays only.
+
+DO NOT SHARE
+- the street address, any phone number or email for Robin
+- his budget of $4,000, or the quote from Pine Street Drywall
+
+If you reach voicemail, hang up right away and say nothing.`;
+const SORTED = {
+  who: "Oak Lane Walls in Riverton (drywall contractor)",
+  goal: "Get two prices for a garage.",
+  done: "",
+  facts: [
+    { label: "Calling for", detail: "Robin, a homeowner" },
+    { label: "Size", detail: "about 400 square feet" },
+    { label: "The garage", detail: "The walls are open studs, and the ceiling is 9 feet high." },
+  ],
+  questions: ["Price: Insulating the two outside walls and the ceiling", "Price: Hanging and finishing the drywall, ready to paint", "How soon they could start", "How long the work takes"],
+  unknowns: [],
+  may_agree: ["Up to $60 in total is fine for a visit."],
+  must_refuse: ["This is only a question: don't place an order."],
+  private: ["the street address, any phone number or email for Robin", "his budget of $4,000, or the quote from Pine Street Drywall", "Up to $60 in total is fine for a visit.", "The address is 12 Elm Street."],
+  check_when: ["If they offer another day or time, or want a deposit, check before agreeing."],
+  guidance: [
+    "This is price gathering only.",
+    "Get these two prices, each including labour, materials and tax",
+    "Keep the two prices separate.",
+    "If they give one combined number, ask how much is for each.",
+    "If they can't give a price by phone, ask what they need to give one.",
+    "If they want the plans, get their email address and read it back once.",
+    "Do not say Robin will send them.",
+    "Limit: Weekdays only.",
+  ],
+};
+
+test("a long text with capital headings is sorted as a whole, with and without the model", async () => {
+  assert.deepEqual(read(CAPITALS), SORTED);
+  const unknowns = ["Whether the garage is heated"];
+  const reply = { who: { text: "Oak Lane Walls", quote: "Oak Lane Walls" }, goal: "Get two prices for a garage", unknowns };
+  assert.deepEqual(checkReply(reply, CAPITALS, parseBrief(CAPITALS), "Robin"), { ...SORTED, goal: "Get two prices for a garage", unknowns });
+  w.preparing.answer = preparedAs(reply);
+  const c = await w.call({}, { brief: CAPITALS, principal: "Robin" });
+  await c.connect();
+  const [shareable, others] = c.instructions().split("You may agree to");
+  assert.match(shareable, /How to handle the call, not something to read out:\n- This is price gathering only\./);
+  assert.doesNotMatch(shareable, /Elm|4,000|\$60|Pine Street Drywall/);
+  assert.match(others, /PRIVATE, never say or hint at:[^]*12 Elm Street/);
+});
+
+test("a line that ends in a colon is never the goal, and who is called is found without the model", () => {
+  for (const [text, who, goal] of [
+    ["You're calling Oak Lane Walls to ask what a fence costs.\n\nGET THESE PRICES:\n- cedar\n- pine", "Oak Lane Walls", "Ask what a fence costs."],
+    ["You are calling the front desk at 9 to move a booking.", "", "You are calling the front desk at 9 to move a booking."],
+    ["Call Pine Street Drywall, a drywall company, and ask what a garage costs.", "Pine Street Drywall, a drywall company", "Call Pine Street Drywall, a drywall company, and ask what a garage costs."],
+    ["Call on Friday and ask when they close.", "", "Call on Friday and ask when they close."],
+    ["Call Friday and ask when they close.", "", "Call Friday and ask when they close."],
+  ]) assert.deepEqual([read(text).who, read(text).goal], [who, goal], text);
+});
+
+test("a name from the first sentence stays private if the text says so", () => {
+  for (const order of ["Don't mention Robin.", "Don't say who it's for.", "Don't share the name of the person the call is for."]) {
+    const b = read(`You are calling Oak Lane Walls for Robin to get a price. ${order}`);
+    assert.doesNotMatch(shared(b), /Robin/, order);
+    assert.match(b.private.join(), /Robin/, order);
+  }
+});
+
+test("a line in capitals is a heading only if it says nothing itself, and never opens up a private part", () => {
+  assert.deepEqual(read(`${FENCE}\n\nTHEN ASK\n- When they can start`).questions, ["When they can start"]);
+  assert.deepEqual(read(`${FENCE}\n\nNO DEPOSIT`).must_refuse, ["NO DEPOSIT"]);
+  assert.equal(read("BOOK A TABLE FOR TWO").goal, "BOOK A TABLE FOR TWO");
+  for (const text of ["PRIVACY\nthe leak in May", "DO NOT SHARE\n- the budget\n\nTHE LEAK\n- it was in May", "DO NOT SHARE\nTHE LEAK IN MAY"]) assert.doesNotMatch(shared(read(`${FENCE}\n\n${text}`)), /leak|May/i, text);
+});
+
+test("an order about voicemail or a promise isn't a secret, unless there is more in the sentence", () => {
+  for (const order of ["If you reach voicemail, hang up right away and say nothing.", "If it goes to voicemail, don't leave a message.", "Don't leave a voicemail."]) assert.deepEqual(read(`${FENCE} ${order}`), read(FENCE), order);
+  assert.deepEqual([read(`${FENCE} Do not say Robin will send them.`).private, read(`${FENCE} Do not say Robin will send them.`).guidance], [[], ["Do not say Robin will send them."]]);
+  for (const secret of ["If you reach voicemail, hang up and don't mention the surgery.", "If you reach voicemail, say nothing about the surgery.", "Do not say Robin will be away in June.", "Do not say Robin will send them or mention the leak.", "Do not say Robin will send them. Or the leak."]) assert.deepEqual([read(`${FENCE} ${secret}`).goal, read(`${FENCE} ${secret}`).private], [FENCE, [secret]], secret);
+});
+
+test("each line has one place, also when the model repeats it", () => {
+  const text = "Call Corner Barbers and book a haircut for Friday. He wants a regular haircut and a beard trim. This is only a question: don't place an order. If they offer another day or time, or want a deposit, check before agreeing. If they can't give a price by phone, ask what they need to give one.";
+  const [haircut, order, day, price] = ["He wants a regular haircut and a beard trim", "This is only a question: don't place an order", "If they offer another day or time, or want a deposit, check before agreeing", "If they can't give a price by phone, ask what they need to give one"];
+  const reply = {
+    goal: "Book a haircut for Friday",
+    facts: [haircut, order, day, price].map((quote) => ({ label: "Request", detail: quote, quote })),
+    must_refuse: [order, price].map((quote) => ({ quote })),
+    check_when: [day, price].map((quote) => ({ quote })),
+  };
+  for (const b of [read(text), checkReply(reply, text, parseBrief(text))]) {
+    const all = briefText(b);
+    for (const line of [haircut, order, day, price]) assert.equal(all.split(line).length, 2, `${line}\n${all}`);
+    assert.deepEqual([b.must_refuse, b.check_when, b.guidance], [[`${order}.`], [`${day}.`], [`${price}.`]]);
+  }
+});
+
+test("a detail of the request isn't taken for an instruction", () => {
+  for (const detail of ["Keep the dressing separate.", "Keep the sides short.", "This is just for two people.", "If the room is taken, the week after suits us."]) assert.deepEqual([read(`${FENCE} ${detail}`).guidance, read(`${FENCE} ${detail}`).goal], [undefined, `${FENCE} ${detail}`], detail);
+});
+
+test("a price up to a limit can be accepted without saying the limit, unless something says otherwise", () => {
+  for (const limit of ["Up to $60 in total is fine.", "You can spend up to $60."]) {
+    const b = read(`Book a haircut. ${limit}`);
+    assert.deepEqual([b.goal, b.may_agree, b.private], ["Book a haircut.", [limit], [limit]]);
+  }
+  for (const more of ["Up to $60 is fine, but don't tell them.", "Up to $60 is fine. Don't mention the budget.", "Up to $60 is fine. Don't tell them that.", "Up to $60 is fine. Never mention the $60.00.", "Up to $60 is fine, but ask me first.", "Up to $60 is fine if it includes a wash.", "Up to $60 isn't fine.", "Maybe up to $60 is fine.", "My budget is $60."]) {
+    const b = read(`Book a haircut. ${more}`);
+    assert.deepEqual(b.may_agree, [], more);
+    assert.doesNotMatch(shared({ ...b, check_when: [] }), /60/, more);
+  }
+  assert.deepEqual(read({ goal: "Book a haircut. Up to $60 is fine.", may_agree: [] }).may_agree, []);
 });

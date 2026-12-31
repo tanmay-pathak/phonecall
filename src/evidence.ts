@@ -81,12 +81,12 @@ const PAYING = String.raw`give (?:them |out )?(?:an? |my |any |the )?(?:credit |
 // Only what the caller itself could be drawn into. "No nuts" and "not in the morning" are needs, which it has to be able to say.
 export const REFUSALS = [
   new RegExp(String.raw`^(?:and |absolutely |definitely )?no (?:\p{L}+ ){0,2}${COMMITS}(?: or (?:\p{L}+ ){0,2}${COMMITS})*(?=\W*$|[.,;!]|\s(?:please|at all|unless|if|without|whatsoever|for|on|over)\b)`, "iu"),
-  new RegExp(String.raw`^(?:please )?(?:(?:you |we |i )?(?:can'?t|cannot|won't|will not|must not|mustn't|may not|shouldn't|should not)|don'?t|do not|never) (?:agree|accept|pay|commit|sign|buy|authori[sz]e|approve|(?:book|order|schedule|reserve|arrange|confirm|set up)(?: (?:any\w*|yet|it yet|the (?:work|job)|a (?:visit|job))|(?=,[^;]* or\b| or\b))|${PAYING})\b`, "i"),
+  new RegExp(String.raw`^(?:this (?:call )?is (?:only|just) [^:;,]{2,40}: )?(?:please )?(?:(?:you |we |i )?(?:can'?t|cannot|won't|will not|must not|mustn't|may not|shouldn't|should not)|don'?t|do not|never) (?:agree|accept|pay|commit|sign|buy|authori[sz]e|approve|(?:book|order|schedule|reserve|arrange|confirm|set up)(?: (?:any\w*|yet|it yet|the (?:work|job)|a (?:visit|job))|(?=,[^;]* or\b| or\b))|(?:place|make) (?:an?|any|the) (?:order|booking|reservation|appointment|purchase)|${PAYING})\b`, "i"),
   new RegExp(String.raw`^(?:please )?(?:refuse|decline|turn down|say no to) [^,;]{0,30}\b${COMMITS}\b`, "i"),
   new RegExp(String.raw`^[^,;]{0,30}\b${COMMITS} (?:is|are)(?: not|n't) (?:fine|ok|okay|acceptable)\b`, "i"),
 ];
 export const REQUEST = /^(please |can you |could you |then )?(add|arrange|ask|book|buy|call|cancel|change|check|confirm|find|get|let|make|move|order|phone|pick|remind|request|reschedule|reserve|return|say|schedule|see|send|set|tell|try)\b/i;
-export const ASK_ME = /(^|[,;.] |\b(but|then|and|please|just) )(ask|check with|run (it|that|this) (by|past)) (me|us)\b|\bwithout (asking|checking)\b|\b(ask|check) first\b/i;
+export const ASK_ME = /(^|[,;.] |\b(but|then|and|please|just) )(ask|check with|run (it|that|this) (by|past)) (me|us)\b|\bwithout (asking|checking)\b|\b(ask|check) first\b|\bcheck before (?:you\b|\w+ing\b)/i;
 const CONDITIONAL = /\b(if|unless|as long as|provided|depend(s|ing)|when|once|assuming|otherwise)\b/i;
 // Doubt, hearsay, a "not" or a need: none of these is a permission.
 export const DOUBT = /\b(not sure|unsure|maybe|might|probably|perhaps|think|guess|hope|wonder|whether|actually|said|says|told|allerg\w*|intoleran\w*)\b/i;
@@ -177,7 +177,32 @@ const WISHES = /^(?:i|we)(?:'d| would)? (?:really |just )?(?:like|love|want|need
 export const isRequest = (text: string) => REQUEST.test(text.trim()) || WISHES.test(text.trim());
 // "Ask them not to share my number" and "Tell them I don't want to give my email" are for the other side to hear.
 const FOR_THEM = /^(?:please |and |then )*(?:ask|tell|remind|request)\b(?! (?:them |him |her )?(?:nothing|no)\b)(?:(?!\b(?:and|but) (?:please |also )?(?:don't|do not|never|not)\b)[^,;])*?\b(?:not to|to (?:not|never)|(?:i|we|he|she|(?!(?:and|but|please|also|just|to)\b)\p{L}+) (?:don't|do not|doesn't|never|would rather not|can't|won't))\b/iu;
-export const keepsQuiet = (text: string) => KEEP_QUIET.test(text) && !aboutTheCaller(text);
+// "Do not say Robin will send them" is about what not to promise. Anything more in the sentence could be a secret.
+const PROMISE = /^(?:please )?(?:don't|do not|never) (?:say|promise|tell them)(?: that)? \p{L}+(?:'ll| will| can| is going to) (?:send|e-?mail|forward|provide|bring|call|follow|reply)(?: (?:them|it|those|these|(?:the |any |more )?(?:plans|photos|pictures|drawings|documents|measurements)|back|up))?\W*$/iu;
+export const keepsQuiet = (text: string) => KEEP_QUIET.test(text) && !aboutTheCaller(text) && !PROMISE.test(text.trim());
+
+const MACHINE = "(?:voice ?mail|an? (?:voice ?mail|(?:answering )?machine)|the (?:voice ?mail|(?:answering )?machine))";
+const HANG_UP = "(?:(?:just |please )*(?:hang up|end the call|say nothing|(?:don't|do not) (?:say anything|leave (?:one|anything|an? (?:message|voice ?mail))))(?: (?:right away|at once|immediately|straight away))?)";
+// Only this and nothing else. "Hang up and don't mention the surgery" holds a secret.
+const VOICEMAIL_ORDER = new RegExp(`^(?:(?:(?:if|when) (?:you (?:reach|get|hit)|it(?:'s| is| goes to)|(?:the call|this) goes to) ${MACHINE}|(?:if|when) ${MACHINE} (?:picks up|answers)),? (?:then )?${HANG_UP}(?:(?:,| and|, and) ${HANG_UP})*|(?:please )?(?:don't|do not|never) leave an? (?:message|voice ?mail))\\W*$`, "i");
+// The call's own option decides about voicemail, so the caller has its orders already.
+export function withoutVoicemailOrders(text: string): string {
+  const all = sentences([text]);
+  const cuts = all.filter((s, i) => VOICEMAIL_ORDER.test(read([text], s)) && !(all[i + 1] && GOES_ON.test(read([text], all[i + 1]))));
+  return cuts.length ? without([text], cuts)[0].trim() : text;
+}
+
+const ACT = "(?:please |just |then |also )*(?:ask|get|take|read|say|tell|offer|give|write|try|call|thank|let|repeat|explain|move on|end|hang up|wait|hold|note|find out|spell|skip|stick|don't|do not|never)";
+const RUNNING_IT = [
+  // "If they give one number, ask how much is for each", but not "If the room is taken, the week after suits them".
+  new RegExp(`^(?:and |but |so )?(?:if|when|once|unless) [^;]{3,150}?, ${ACT}\\b`, "i"),
+  /^(?:please )?keep (?:(?:it|the call|this) (?:short|brief|simple|polite|friendly)|(?:it|them|[^,;]{0,40}\b(?:prices|quotes|costs|numbers|amounts|answers|questions)) (?:separate|apart))\b/i,
+  /^(?:please )?(?:be (?:brief|quick|polite|patient|friendly)|speak (?:slowly|clearly)|let them (?:finish|talk|speak)|read [^,;]{1,60} back|write [^,;]{1,60} down|write down|thank them|(?:don't|do not|never) (?:rush|interrupt|argue|push|pressure)|ask (?:briefly|one at a time))\b/i,
+  /^this (?:call )?is (?:(?:only|just) a question|(?:only |just )?(?:price gathering|research|an? (?:enquiry|inquiry|question))(?: only)?\W*$)/i,
+  PROMISE,
+];
+// How to run the call. It isn't about the request, so the caller has no reason to share it.
+export const isGuidance = (text: string) => RUNNING_IT.some((p) => p.test(text.trim()));
 // "Nor the budget.", "It's 4,000 dollars." and "Same goes for his email." belong to the sentence before.
 const GOES_ON = /^(?:or|nor|and (?!(?:please )?(?:ask|find|book|order|check)\b)|same|not even|including|also (?:not|never)|neither)\b/i;
 
@@ -189,6 +214,7 @@ export function quiet(segments: string[]): Span[] {
   all.forEach((sentence, i) => {
     const text = segments[sentence.segment].slice(sentence.start, sentence.end);
     if (i > 0 && all[i - 1].segment === sentence.segment && found.at(-1)?.segment === sentence.segment && found.at(-1)!.end === all[i - 1].end && (GOES_ON.test(text) || CONDITION.test(text) || (/^(?:it|that|this|they|those)(?:'s|'re| is| are| was)\b/i.test(text) && /[\d@]/.test(text)))) return void found.push(sentence);
+    if (PROMISE.test(text.trim()) && !(all[i + 1]?.segment === sentence.segment && GOES_ON.test(read(segments, all[i + 1])))) return;
     // The first clause that says it, past any order about what the caller is.
     const parts = clausesOf(text);
     const at = [KEEP_QUIET.exec(text)?.index ?? -1, ...parts.map((p) => p.start + (KEEP_QUIET.exec(text.slice(p.start))?.index ?? NaN))].find((m) => m >= 0 && !FOR_THEM.test(text.slice(parts.findLast((p) => p.start <= m)?.start ?? 0, m + 12)) && !aboutTheCaller(read([text], parts.findLast((p) => p.start <= m) ? { segment: 0, ...parts.findLast((p) => p.start <= m)! } : { segment: 0, start: 0, end: text.length })));
@@ -237,6 +263,20 @@ export function spending(segments: string[]): Span[] {
   });
 }
 
+const FINE = "(?:is|are|would be|will be)(?: also| totally| perfectly)? (?:fine|ok|okay|good|alright|all right|acceptable)";
+const UP_TO = new RegExp(String.raw`^(?:(?:anything|prices?|a price) )?(?:up to|at most|no more than|under|below) ${MONEY}[^,;]{0,40}? ${FINE}\b|^you (?:can|may) (?:spend|pay|accept|agree to|go)(?: anything| a price)? (?:up to|at most|no more than|under|below) ${MONEY}`, "i");
+// Whether a spending limit also lets the caller accept a price: "Up to $60 is fine". Any condition, or a word about keeping it quiet, means no.
+export function allowsPrice(segments: string[], span: Span, quietly: string[]): boolean {
+  const own = read(segments, span);
+  const amount = new RegExp(MONEY, "i").exec(own)?.[0];
+  if (!amount || !UP_TO.test(own)) return false;
+  const around = sentenceAround(segments, span).replace(/\bno more than\b/gi, "");
+  if ([NOT, CONDITIONAL, ASK_ME, DOUBT, KEEP_QUIET].some((p) => p.test(around)) || CONDITION.test(segments[span.segment + 1] ?? "")) return false;
+  const digits = (text: string) => [...text.matchAll(new RegExp(MONEY, "gi"))].map((m) => m[0].replace(/\.(?:0+)?$|\.0+(?=\D)|[^\dk.]/gi, ""));
+  // "Don't mention my budget" is about this amount, unless it gives another one.
+  return !quietly.some((text) => (digits(text).length ? digits(text).includes(digits(amount)[0]) : (POINTS_BACK.test(text) || /\b(?:budget|limit|amounts?|max(?:imum)?|prices?|money|numbers?|how much)\b/i.test(text)) && !/\b(?:phone|cell|mobile) numbers?\b(?!.*\b(?:budget|limit|amount|price|money|how much)\b)/i.test(text)));
+}
+
 // Kinds of detail that a text may call private in one place and give in another. `about` marks a sentence that is only about it.
 const PHONE = /\+?\d(?:[ ().-]*\d){6,}/;
 const KINDS: { label: string; says: RegExp; about: RegExp; value: RegExp }[] = [
@@ -260,7 +300,11 @@ const named = (text: string) =>
 export function valuesOf(segments: string[], quietly: string[]): { span: Span; text: string }[] {
   const barred = KINDS.filter(({ says }) => quietly.some((text) => says.test(text)));
   const things = quietly.filter((text) => !LIMIT.test(text) || keepsQuiet(text)).flatMap(named);
-  const tellsOf = (text: string) => things.some((thing) => thing.every((w) => content(text).map(stem).includes(w)));
+  const tellsOf = (text: string) => {
+    // "Get their email address" is about the other side's.
+    const words = content(text.replace(/\b(?:get|take|ask for|write down) their [\w-]+(?: (?:address|number))?/gi, "")).map(stem);
+    return things.some((thing) => thing.every((w) => words.includes(w)));
+  };
   return sentences(segments).flatMap((sentence) => {
     const text = segments[sentence.segment].slice(sentence.start, sentence.end);
     // "Order number: 4821" isn't a request.

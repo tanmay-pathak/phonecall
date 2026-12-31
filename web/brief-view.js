@@ -2,7 +2,7 @@ import { h } from "./dom.js";
 
 /** @typedef {import("../src/brief").Brief} Brief */
 
-/** @type {[Exclude<keyof Brief, "who" | "goal" | "done" | "facts" | "private">, string][]} */
+/** @type {[Exclude<keyof Brief, "who" | "goal" | "done" | "facts" | "private" | "guidance">, string][]} */
 const LISTS = [
   ["questions", "Find out"],
   ["unknowns", "Not known, so check"],
@@ -26,6 +26,7 @@ export function briefParts(brief) {
     ...one("Calling", brief.who),
     ...one("Finished when", brief.done),
     ...list("May share", brief.facts.map((f) => `${f.label}: ${f.detail}`)),
+    ...list("How to handle the call", brief.guidance ?? []),
     ...LISTS.flatMap(([name, title]) => list(title, brief[name])),
     ...list("Private, never said on the call", brief.private, "brief-private"),
   ];
