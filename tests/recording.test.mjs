@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { decodeMulaw } from "../web/mulaw.js";
-import { startWorker, TOKEN, until } from "./fakes.mjs";
+import { brief, briefFile, startWorker, TOKEN, until } from "./fakes.mjs";
 
 const CANADA = "+14165550123";
 const US = "+14155550123";
@@ -213,7 +213,7 @@ for (const [setting, expected] of [
 
 test("record has to be true or false", async () => {
   const { dials } = w;
-  for (const record of ["yes", 1, null]) assert.equal((await w.api("POST", "/jobs", { to: CANADA, brief: "x", record })).status, 400);
+  for (const record of ["yes", 1, null]) assert.equal((await w.api("POST", "/jobs", { to: CANADA, brief: brief(), record })).status, 400);
   assert.equal(w.dials, dials);
 });
 
@@ -231,7 +231,7 @@ test("the CLI and MCP pass the choice on, and say what was chosen", async () => 
     ["--no-record", CANADA, false, /this call isn't recorded/],
   ]) {
     const c = w.expectCall();
-    const { stdout, stderr } = await cli("call", to, "--brief", c.brief, flag);
+    const { stdout, stderr } = await cli("call", to, "--brief-file", briefFile(c.brief), flag);
     assert.equal(JSON.parse(stdout).recording, recording);
     assert.match(stderr, words);
   }
@@ -319,7 +319,8 @@ test("if deleting fails after an objection, the caller says so and the alarm del
 test("a normal hangup leaves a complete recording, whichever message comes last", async () => {
   const { c, stream } = await recorded();
   talk(stream, 0, 400);
-  await c.watch();
+  // The audio and the end of the call use different connections, so the end could overtake it.
+  await until("the audio to arrive", async () => (await c.stub.audioEnds()).every((end) => end === 400 * 8));
   await c.twilio("completed");
   await c.done();
   assert.ok(stream.closed);
@@ -487,7 +488,12 @@ test("keeping or deleting while the report is written doesn't stop the call from
     await ended;
     assert.equal((await c.done()).report.summary, "Done.");
     assert.equal((await view(c)).state, state);
-    await until("no alarm", async () => (await c.stub.alarmAt()) === null);
+    // Reading the call during its price lookup can leave one alarm for a retry that isn't needed. It has to clear itself.
+    await until("no alarm", async () => {
+      const at = await c.stub.alarmAt();
+      if (at > Date.now() + 1000) await c.stub.fireAlarm();
+      return at === null;
+    });
   }
 });
 

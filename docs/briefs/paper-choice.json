@@ -1,0 +1,14 @@
+{
+  "who": "Paper Lane Supplies, an office supplies shop",
+  "goal": "I'd like to order some printer paper.",
+  "done": "They have what they need for the order.",
+  "facts": [],
+  "questions": [],
+  "unknowns": [
+    "Which paper to get"
+  ],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

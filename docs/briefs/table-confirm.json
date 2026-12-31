@@ -1,0 +1,21 @@
+{
+  "who": "Corner Kitchen, a restaurant",
+  "goal": "I'd like to confirm Robin's table for two on Friday at seven.",
+  "done": "They confirmed the table.",
+  "facts": [
+    {
+      "label": "Allergies",
+      "detail": "none"
+    },
+    {
+      "label": "Occasion",
+      "detail": "just dinner, not a birthday"
+    }
+  ],
+  "questions": [],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

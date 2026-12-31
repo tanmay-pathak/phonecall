@@ -1,0 +1,19 @@
+{
+  "who": "Spoke Lane Cycles, a bike shop",
+  "goal": "I'd like to book a bike tune-up for Tuesday or Wednesday after 4pm.",
+  "done": "They confirmed a day, a time and a price.",
+  "facts": [],
+  "questions": [
+    "The price"
+  ],
+  "unknowns": [],
+  "may_agree": [
+    "A drop-off on Tuesday or Wednesday after 4pm, for up to 120 dollars"
+  ],
+  "must_refuse": [],
+  "private": [],
+  "check_when": [
+    "It costs more than 120 dollars",
+    "They suggest another day or extra work"
+  ]
+}

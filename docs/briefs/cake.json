@@ -1,0 +1,20 @@
+{
+  "who": "Corner Bakery, a bakery",
+  "goal": "I'd like to order a birthday cake for Saturday.",
+  "done": "They confirmed the order and the total price.",
+  "facts": [],
+  "questions": [
+    "The total price, with tax"
+  ],
+  "unknowns": [],
+  "may_agree": [
+    "A total of up to 60 dollars"
+  ],
+  "must_refuse": [],
+  "private": [
+    "Robin's budget is 60 dollars in total"
+  ],
+  "check_when": [
+    "The total is over 60 dollars"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "who": "Example Street Pizza, a pizza place",
+  "goal": "I'd like to order a large pepperoni pizza for pickup at 7pm.",
+  "done": "They confirmed the order, the price and the pickup time.",
+  "facts": [
+    {
+      "label": "Name for the order",
+      "detail": "Robin"
+    }
+  ],
+  "questions": [
+    "The total price"
+  ],
+  "unknowns": [
+    "A phone number for the order"
+  ],
+  "may_agree": [
+    "A pickup time between 6:45 and 7:30pm"
+  ],
+  "must_refuse": [],
+  "private": [],
+  "check_when": [
+    "They are out of pepperoni"
+  ]
+}

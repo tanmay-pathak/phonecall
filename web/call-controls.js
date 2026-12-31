@@ -1,4 +1,5 @@
 import { countdown, listening, outcomeText } from "./call-text.js";
+import { briefParts } from "./brief-view.js";
 import { h, setText } from "./dom.js";
 import { hangupButton } from "./hangup.js";
 
@@ -9,7 +10,7 @@ import { hangupButton } from "./hangup.js";
  * @property {import("./call-state.js").CallState} state
  * @property {import("./player.js").Player} player
  * @property {() => "connecting" | "open" | "retrying" | "closed"} connection
- * @property {(id: string, answer: string) => Promise<void>} reply
+ * @property {(id: string, answer: string) => Promise<{ delivered: boolean, note?: string }>} reply
  * @property {() => Promise<void>} hangup
  * @property {() => Promise<import("../src/protocol").CostsView>} loadCosts
  * @property {() => Promise<void>} keepRecording
@@ -49,7 +50,11 @@ export function questionCards({ state, reply }) {
   const el = h("div", { className: "questions" });
   // For screen readers. The cards can't be the live region, because their countdown changes every second.
   const alert = h("p", { className: "visually-hidden", role: "alert" });
-  el.append(alert);
+  // What became of an answer that the caller didn't get at once. Its card is gone by then.
+  const notice = h("p", { className: "answer-notice", role: "status" });
+  el.append(alert, notice);
+  /** The answer that the notice is about, while it can still be passed on. @type {string | null} */
+  let noticeFor = null;
   /** @type {Map<string, { card: HTMLElement, left: HTMLElement }>} */
   const cards = new Map();
 
@@ -71,8 +76,11 @@ export function questionCards({ state, reply }) {
             button.disabled = true;
             setText(problem, "");
             try {
-              await reply(q.id, answer);
-              setText(button, "Sent");
+              const { delivered, note } = await reply(q.id, answer);
+              setText(button, delivered ? "Sent" : "Saved");
+              const used = delivered || state.questions.get(q.id)?.used;
+              setText(notice, used ? "" : note ?? "This hasn't been passed on yet.");
+              noticeFor = used || state.over ? null : q.id;
             } catch (err) {
               button.disabled = false;
               setText(problem, `Not sent: ${/** @type {Error} */ (err).message}`);
@@ -93,6 +101,11 @@ export function questionCards({ state, reply }) {
   }
 
   function update() {
+    // Once the call is over, the transcript and the report say what became of it.
+    if (noticeFor && (state.over || state.questions.get(noticeFor)?.used)) {
+      setText(notice, "");
+      noticeFor = null;
+    }
     const open = state.over ? [] : [...state.questions.values()].filter((q) => q.status !== "answered");
     for (const [id, { card }] of cards) {
       if (open.some((q) => q.id === id)) continue;
@@ -104,6 +117,7 @@ export function questionCards({ state, reply }) {
       const made = card(q);
       cards.set(q.id, made);
       el.append(made.card);
+      setText(notice, "");
       if (q.status === "pending") setText(alert, `Question for you: ${q.text}`);
     }
     if (!open.length) setText(alert, "");
@@ -165,7 +179,7 @@ export function hangupControl({ state, hangup }) {
  * @param {CallContext} ctx @param {boolean} open @returns {Part}
  */
 export function briefControl({ state }, open) {
-  const text = h("p", { className: "brief-text" });
+  const text = h("div", { className: "brief-text" });
   const more = h("button", { type: "button", className: "brief-more", hidden: true, "aria-haspopup": "dialog", on: { click: read } }, "Read the whole brief");
   const summary = h("summary", {}, "The brief");
   const details = h("details", { className: "brief", open }, summary, text, more);
@@ -191,8 +205,11 @@ export function briefControl({ state }, open) {
   new ResizeObserver(hint).observe(all);
 
   function update() {
-    setText(text, state.call?.brief ?? "");
-    setText(all, state.call?.brief ?? "");
+    // It never changes during a call.
+    if (state.call && !text.childNodes.length) {
+      text.append(...briefParts(state.call.brief));
+      all.append(...briefParts(state.call.brief));
+    }
     const asking = !state.over && [...state.questions.values()].some((q) => q.status !== "answered");
     if (asking !== details.hidden) {
       // A new question matters more than the brief, which would cover it. Closing puts the focus back on the button.
@@ -229,6 +246,12 @@ export function reportSection({ state }) {
         details.length ? h("dl", {}, ...details.flatMap(([k, v]) => [h("dt", {}, k.replaceAll("_", " ")), h("dd", {}, plain(v))])) : null,
         list("Agreed on your behalf", report.commitments),
         list("Left for you to do", report.follow_ups),
+        list("Not passed on, because the answer came too late", report.not_passed_on),
+        Array.isArray(report.unsupported_facts) && report.unsupported_facts.length
+          ? h("div", { className: "report-check" }, h("h3", {}, "Check this"), h("p", {}, "The caller may have said these without being told. This is a model's judgment, so check the transcript."), h("ul", {}, ...report.unsupported_facts.map((i) => h("li", {}, plain(i)))))
+          : report.unsupported_facts === null
+            ? h("p", { className: "report-check" }, "Check the transcript. The report couldn't check whether the caller made anything up.")
+            : null,
       ].filter((n) => n !== null),
     );
   }

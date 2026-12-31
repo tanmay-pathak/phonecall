@@ -2,7 +2,9 @@
 // Worker's fetches leave the runtime, so nothing here can reach the network or place a call.
 import { spawnSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare, Response, WebSocketPair } from "miniflare";
@@ -27,6 +29,30 @@ const SECRETS = {
   MAX_SIMULTANEOUS_CALLS: "100",
   DAILY_CALL_MINUTES: "9999",
 };
+
+// A complete brief. `fields` replaces some of it.
+export const brief = (fields = {}) => ({
+  who: "Example Street Pizza, a pizza place",
+  goal: "I'd like to order a large pepperoni pizza for pickup.",
+  done: "They confirmed the order and a pickup time.",
+  facts: [],
+  questions: [],
+  unknowns: [],
+  may_agree: [],
+  must_refuse: [],
+  private: [],
+  check_when: [],
+  ...fields,
+});
+
+// The same as a file for the CLI. Returns its path.
+export function briefFile(content) {
+  const dir = mkdtempSync(join(tmpdir(), "phonecall-test-"));
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "call.json");
+  writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
+  return path;
+}
 
 // Fake answers, for the `fakes` argument of `call()`.
 export const never = () => new Promise(() => {});
@@ -179,7 +205,7 @@ class FakeSocket {
 class FakeCall {
   constructor({ mf, api, jobs, n, fakes }) {
     Object.assign(this, { mf, api, jobs, fakes });
-    this.brief = `Order a large pepperoni pizza (test order ${n}).`;
+    this.brief = brief({ facts: [{ label: "Test order", detail: `number ${n}.` }] });
     this.sid = `CA-test-${n}`;
     this.xaiCallId = `xai-test-${n}`;
     this.dials = 0;
@@ -362,7 +388,9 @@ async function network(req, calls, unexpected) {
   if (url.hostname === "api.x.ai" && path === "/v1/chat/completions") {
     const request = await req.json();
     const { messages } = request;
-    const c = calls.find((c) => messages[0].content.includes(c.brief));
+    const order = (c) => c.brief.facts.find((f) => f.label === "Test order")?.detail;
+    const asks = (text) => text && messages[0].content.includes(text);
+    const c = calls.find((c) => asks(order(c))) ?? calls.findLast((c) => !order(c) && asks(c.brief.goal));
     c.summaries++;
     c.summaryRequests.push(request);
     c.reportPrompt = messages[0].content;

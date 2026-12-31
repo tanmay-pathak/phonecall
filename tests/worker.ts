@@ -3,6 +3,10 @@ import { env } from "cloudflare:workers";
 import worker, { CallJob as RealCallJob, Registry as RealRegistry } from "../src/index";
 import type { Job, JobStatus } from "../src/types";
 
+// Miniflare waits for the Worker with its thread blocked, so nothing reads the Worker's output meanwhile.
+// Enough logged errors fill the pipe, and then both wait forever. Tests don't read these logs.
+console.error = () => {};
+
 // Every timer runs this many times faster, so a 60 second timeout takes 3 seconds.
 const SPEED = Number((env as unknown as { TEST_SPEED?: string }).TEST_SPEED ?? 20);
 const realSetTimeout = globalThis.setTimeout;
@@ -47,6 +51,11 @@ export class CallJob extends RealCallJob {
 
   mendRecording() {
     this.ctx.storage.sql.exec(`ALTER TABLE recording_away RENAME TO recording`);
+  }
+
+  // Where the audio that has arrived ends on each track, in samples.
+  audioEnds() {
+    return (this.recorder as unknown as { tracks: { end: number | null }[] }).tracks.map((t) => t.end);
   }
 
   // As if the last audio had arrived 11 seconds ago.

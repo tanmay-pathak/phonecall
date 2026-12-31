@@ -63,6 +63,7 @@ export function note({ type, data }, agent) {
 /** A question and what came of it, as pairs of a heading and a text. Null for anything else. @param {JobEvent} e @param {string} agent @returns {[string, string][] | null} */
 export function exchange({ type, data }, agent) {
   if (type === "late_answer") return [["You answered late", data.answer]];
+  if (type === "answer_missed") return [["Not passed on", `Your answer to “${data.question}” came too late for ${agent} to say.`]];
   if (type !== "question") return null;
   /** @type {[string, string]} */
   const result = data.status === "answered" ? ["You answered", data.answer] : ["Not answered", data.status === "timed_out" ? "The time ran out." : "The call ended first."];

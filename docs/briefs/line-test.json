@@ -1,0 +1,16 @@
+{
+  "who": "A phone that you own, for a test",
+  "goal": "I'd like to have a short chat to test the line.",
+  "done": "The other person said that the test is finished.",
+  "facts": [],
+  "questions": [
+    "What they had for breakfast"
+  ],
+  "unknowns": [
+    "What the test is for"
+  ],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

@@ -3,8 +3,8 @@
 // It needs a browser once: npx playwright-core install chromium
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { price, Response, TOKEN, until } from "../tests/fakes.mjs";
-import { ask, converse, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
+import { brief, price, Response, TOKEN, until } from "../tests/fakes.mjs";
+import { ask, BRIEF, converse, finish, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
 import { AGENT_HZ, sendTones, THEM_HZ } from "./tones.mjs";
 
 const w = await startPreview();
@@ -162,6 +162,7 @@ try {
   await checkLayout();
   await checkHangup();
   await checkBrief();
+  await checkBriefParts();
   await checkRecording();
   await checkCosts();
 } finally {
@@ -395,7 +396,7 @@ async function checkHangup() {
       assert.equal(await failed.count(), 0);
       await other.connect();
       await refresh();
-      await others.getByText("On the call").waitFor();
+      await others.getByText("On the call", { exact: true }).waitFor();
       assert.partialDeepStrictEqual(await looks(end), { ...BUSY, focused: true });
       const accepted = list.waitForResponse("**/hangup");
       await held.continue();
@@ -572,7 +573,7 @@ async function checkCosts() {
     await page.goto(`${w.url}calls/${c.id}`);
     await page.getByLabel("Token").fill(TOKEN);
     await page.getByRole("button", { name: "Sign in" }).tap();
-    await page.getByText("On the call").waitFor();
+    await page.getByText("On the call", { exact: true }).waitFor();
     const costs = page.getByRole("region", { name: "Cost" });
     assert.equal(await costs.count(), 0);
     stream.send({ event: "stop" });
@@ -609,7 +610,8 @@ async function checkCosts() {
 // The brief shows whole lines only, all of it can be read, and a question takes its place without changing the owner's choice.
 async function checkBrief() {
   const w = await startPreview();
-  const LONG = Array.from({ length: 60 }, (_, i) => `Fact ${i + 1}: Robin is free on weekday mornings, and would like Dr. Osei if there is a choice.`).join("\n");
+  const SHORT = brief();
+  const LONG = brief({ facts: Array.from({ length: 60 }, (_, i) => ({ label: `Fact ${i + 1}`, detail: "Robin is free on weekday mornings, and would like Dr. Osei." })) });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
@@ -638,11 +640,11 @@ async function checkBrief() {
       assert.equal(await more.isVisible(), t.hidden > 1, `a button when text is hidden at ${about}`);
       if (long) assert.ok(t.hidden > 1, `the long brief is cut at ${about}`);
     };
-    const checkDialog = async (button, brief) => {
+    const checkDialog = async (button, expected) => {
       await button.focus();
       await page.keyboard.press("Enter");
       await dialog.waitFor();
-      assert.equal(await dialog.locator(".brief-all").textContent(), brief);
+      assert.equal(await dialog.locator(".brief-all").textContent(), expected);
       const text = dialog.getByRole("region");
       const left = () => text.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
       const hint = dialog.getByText("Scroll down for the rest.");
@@ -661,8 +663,8 @@ async function checkBrief() {
       await dialog.waitFor({ state: "hidden" });
     };
 
-    for (const [name, brief] of [["short", undefined], ["long", LONG]]) {
-      const c = await startCall(w, undefined, brief);
+    for (const [name, about] of [["short", SHORT], ["long", LONG]]) {
+      const c = await startCall(w, undefined, about);
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(`${w.url}calls/${c.id}`);
       await converse(c);
@@ -670,17 +672,17 @@ async function checkBrief() {
       const whole = await page.locator(".brief-text").textContent();
       for (const height of [900, 720, 600]) {
         await page.setViewportSize({ width: 1440, height });
-        await checkText(brief === LONG, `${name}, ${height}px`);
+        await checkText(about === LONG, `${name}, ${height}px`);
       }
-      if (brief === LONG) await checkDialog(more, whole);
+      if (about === LONG) await checkDialog(more, whole);
       await page.setViewportSize({ width: 390, height: 844 });
-      await checkText(brief === LONG, `${name}, phone`);
+      await checkText(about === LONG, `${name}, phone`);
 
       let asked = 0;
       for (const open of [true, false]) {
         await page.setViewportSize({ width: 1440, height: 900 });
         if ((await details.evaluate((el) => el.open)) !== open) await details.locator("summary").click();
-        const reading = open && brief === LONG;
+        const reading = open && about === LONG;
         if (reading) await more.click();
         await ask(c, `Question ${++asked}: is Dr. Osei okay?`, 0);
         await short.waitFor();
@@ -726,6 +728,74 @@ async function checkBrief() {
     await until("the newest line", async () => (await fromEnd()) < 80);
     assert.deepEqual(problems, []);
     step("the brief never shows part of a line, can be read in full by mouse and keyboard, and comes back as it was after a question");
+  } finally {
+    await w.stop();
+  }
+}
+
+// Every part of the brief can be read at both widths, and the list and the report show what came of it.
+async function checkBriefParts() {
+  const w = await startPreview();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.on("pageerror", (e) => problems.push(e.message));
+    await page.goto(w.url);
+    await page.getByLabel("Token").fill(TOKEN);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("heading", { name: "Calls" }).waitFor();
+    const c = await startCall(w);
+    await converse(c);
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    const items = Object.values(BRIEF).flat().map((v) => (typeof v === "string" ? v : `${v.label}: ${v.detail}`));
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto(w.url);
+      const row = page.getByRole("listitem").filter({ hasText: "(415) 555-0123" });
+      assert.equal(await row.locator(".calls-brief").textContent(), BRIEF.goal);
+      assert.ok(!(await row.textContent()).includes(BRIEF.private[0]));
+      await page.goto(`${w.url}calls/${c.id}`);
+      await page.getByText("Okay, I've got Tuesday").waitFor();
+      const details = page.locator("details.brief");
+      if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
+      await page.getByRole("button", { name: "Read the whole brief" }).click();
+      const dialog = page.getByRole("dialog", { name: "The brief" });
+      for (const text of items) {
+        const line = dialog.getByText(text, { exact: true });
+        await line.scrollIntoViewIfNeeded();
+        assert.ok(await line.isVisible(), text);
+      }
+      const hidden = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Private, never said on the call" }) });
+      assert.deepEqual(await hidden.getByRole("listitem").allTextContents(), BRIEF.private);
+      assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), "no sideways scrolling in the brief");
+      assert.ok(await fits(), "no sideways scrolling");
+      await page.keyboard.press("Escape");
+    }
+
+    // An answer that the caller can't use yet doesn't look delivered.
+    await ask(c, QUESTION, 0);
+    const note = "The caller gets this at its next turn.";
+    await page.route("**/reply", (route) => route.fulfill({ json: { delivered: false, note } }));
+    await page.getByLabel("Your answer").fill("Yes.");
+    await page.getByRole("button", { name: "Send answer" }).click();
+    await page.getByRole("status").filter({ hasText: note }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Sent" }).count(), 0);
+    await page.unroute("**/reply");
+
+    await finish(c);
+    await c.api("POST", `/jobs/${c.id}/reply`, { question_id: "q1", answer: "Yes, pay the fee." });
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto(`${w.url}calls/${c.id}`);
+      const report = page.getByRole("region", { name: "Report" });
+      await report.getByRole("heading", { name: "Check this" }).waitFor();
+      await report.getByText("Robin has a new insurance card").waitFor();
+      await report.getByRole("heading", { name: /^Not passed on/ }).waitFor();
+      await report.getByText(/Yes, pay the fee\.$/).waitFor();
+      assert.ok(await fits(), "no sideways scrolling");
+    }
+    assert.deepEqual(problems, []);
+    step("the page shows every part of the brief, marks private items, and shows late answers and facts to check");
   } finally {
     await w.stop();
   }

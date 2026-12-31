@@ -1,0 +1,17 @@
+{
+  "who": "Blue Door Books, a bookshop",
+  "goal": "I'm looking for a copy of Moby Dick.",
+  "done": "They said whether they have a copy, and what it costs.",
+  "facts": [],
+  "questions": [
+    "Whether they have a copy",
+    "What it costs"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": [
+    "They offer to hold it, or offer anything else"
+  ]
+}

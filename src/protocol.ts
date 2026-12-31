@@ -9,7 +9,7 @@
 //   DELETE /app/session            signs this browser out -> 204
 //   DELETE /app/sessions           signs every browser out -> 204
 //   GET    /app/calls              CallRow[], newest first
-//   POST   /app/calls/:id/reply    { question_id, answer } -> { delivered: boolean }, 409 if it is already answered
+//   POST   /app/calls/:id/reply    { question_id, answer } -> { delivered: boolean, note?: string }, 409 if it is already answered
 //   POST   /app/calls/:id/hangup   -> 204, 502 if the phone network didn't accept it. Safe to repeat
 //   GET    /app/calls/:id/recording        the call's audio as a WAV file. Answers Range requests
 //   DELETE /app/calls/:id/recording        deletes the audio -> RecordingView
@@ -19,6 +19,8 @@
 //   GET    /app/calls/:id/events?after=<seq>   WebSocket, EventsMessage
 //   GET    /app/calls/:id/audio                WebSocket, AudioMessage and audio packets
 
+import type { Brief } from "./brief";
+
 export type JobStatus = "dialing" | "ringing" | "connected" | "ended" | "done";
 
 export interface Report {
@@ -27,6 +29,10 @@ export interface Report {
   details: Record<string, string>;
   commitments: string[];
   follow_ups: string[];
+  // What the caller stated as fact that neither the brief nor an answer says, as judged by a model. Null if it couldn't be checked. Reports from before this lack it.
+  unsupported_facts?: string[] | null;
+  // Answers that came too late for the caller to say, with their questions.
+  not_passed_on?: string[];
   // Only for the "voicemail" outcome. True means the message was spoken, not that it was recorded.
   message_left?: boolean;
 }
@@ -61,6 +67,7 @@ export interface CostsView {
 export interface CallRow {
   id: string;
   to: string;
+  // The goal, or the start of the text for a call from before briefs had fields.
   brief: string;
   status: JobStatus;
   created_at: number;
@@ -82,7 +89,8 @@ export type RecordingView =
 export interface CallView {
   id: string;
   to: string;
-  brief: string;
+  // Text for a call from before briefs had fields.
+  brief: Brief | string;
   agentName: string;
   principal: string;
   simulated: boolean;

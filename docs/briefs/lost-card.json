@@ -1,0 +1,16 @@
+{
+  "who": "River Bank, a bank",
+  "goal": "I'm calling about a lost card.",
+  "done": "They said what to do about it.",
+  "facts": [],
+  "questions": [
+    "What Robin has to do next"
+  ],
+  "unknowns": [
+    "The card number"
+  ],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

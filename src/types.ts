@@ -1,3 +1,4 @@
+import type { Brief } from "./brief";
 import type { CallJob } from "./call-job";
 import type { JobStatus, Report } from "./protocol";
 import type { Registry } from "./registry";
@@ -38,16 +39,22 @@ export type Voicemail = { action: "hangup" } | { action: "message"; text?: strin
 export interface Job {
   id: string;
   to: string;
-  brief: string;
+  // Text in jobs from before briefs had fields.
+  brief: Brief | string;
+  // Who the call is for. The server's default name if the call didn't say, and empty without either.
   principal: string;
+  // Whether the call itself said who it is for. The caller isn't told the default name, so it can't say it.
+  principalGiven?: boolean;
   agentName: string;
   voice: string;
   maxMinutes: number;
   answerTimeoutSec: number;
   // Persona for a simulated callee; when set, the call goes to a second Grok agent instead of a phone.
   simulate?: string;
-  // Unset means hang up, unless the brief asks for a message.
+  // Unset means hang up.
   voicemail?: Voicemail;
+  // Say that the caller is an AI at the start, without being asked.
+  discloseAi?: boolean;
   // Whether Twilio copies the audio to the Worker, so the owner can listen live.
   listen?: boolean;
   origin: string;
@@ -80,4 +87,6 @@ export interface Question {
   answer: string | null;
   askedAt: number;
   answeredAt: number | null;
+  // Whether the caller had the answer while it could still say it. Null without an answer, or for a call from before this was tracked.
+  passedOn: boolean | null;
 }

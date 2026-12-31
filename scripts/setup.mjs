@@ -31,7 +31,7 @@ const xaiKey = await value("XAI_API_KEY", "xAI API key");
 const twilioSid = await value("TWILIO_ACCOUNT_SID", "Twilio Account SID (starts with AC)", (v) => v.startsWith("AC"));
 const twilioToken = await value("TWILIO_AUTH_TOKEN", "Twilio Auth Token");
 const number = await value("TWILIO_PHONE_NUMBER", "Twilio number to call from, like +14155550100", (v) => /^\+[1-9]\d{7,14}$/.test(v));
-const principal = await value("PRINCIPAL_NAME", 'Your name, as the caller says it ("I\'m calling for ...")');
+const principal = await value("PRINCIPAL_NAME", 'Your name, for reports (the caller says a name only if a call is started with --for)');
 rl.close();
 
 console.error("\nChecking Twilio...");
@@ -126,5 +126,5 @@ MCP token:  ~/.config/phonecall/token
 
 Try a simulated call (nobody is dialed):
   phonecall call --simulate "You run the counter at a busy pizza place." \\
-    --brief "Order a large pepperoni for pickup at 7pm." --watch
+    --brief-file docs/briefs/pizza.json --watch
 `);

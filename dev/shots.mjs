@@ -41,7 +41,7 @@ await converse(c);
 const stopAudio = await listenIn(c);
 speak(c);
 await open("");
-await each((page) => page.getByText("On the call").waitFor());
+await each((page) => page.getByText("On the call", { exact: true }).waitFor());
 await shoot("calls");
 const failHangup = async (page) => {
   await page.getByRole("button", { name: "Hang up" }).click();
@@ -53,6 +53,16 @@ await shoot("calls-hangup-failed");
 await open(`calls/${c.id}`);
 await each((page) => page.getByText("Could you waive").first().waitFor());
 await shoot("live");
+// A phone starts with the brief closed.
+await each(async (page) => {
+  if (!(await page.locator("details.brief").evaluate((el) => el.open))) await page.locator("details.brief summary").click();
+});
+await shoot("brief-open");
+await each((page) => page.getByRole("button", { name: "Read the whole brief" }).click());
+await shoot("brief");
+await each((page) => page.locator(".brief-all").evaluate((el) => (el.scrollTop = el.scrollHeight)));
+await shoot("brief-private");
+await each((page) => page.keyboard.press("Escape"));
 await each(failHangup);
 await shoot("live-hangup-failed");
 await each((page) => page.unroute("**/hangup"));
@@ -79,6 +89,8 @@ await open(`calls/${c.id}`);
 await each((page) => page.getByRole("heading", { name: "Done" }).waitFor());
 await each((page) => page.getByRole("region", { name: "Cost" }).getByText("$0.0420").waitFor());
 await shoot("ended");
+await each((page) => page.locator(".report-check").evaluate((el) => el.scrollIntoView({ block: "center" })));
+await shoot("check-this");
 await each((page) => page.locator(".costs").evaluate((el) => el.scrollIntoView()));
 await shoot("cost");
 await open("");

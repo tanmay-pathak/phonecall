@@ -1,0 +1,14 @@
+{
+  "who": "Blue Door Books, a bookshop",
+  "goal": "I'd like to know what time you close today.",
+  "done": "They said when they close.",
+  "facts": [],
+  "questions": [
+    "The closing time today"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

@@ -1,0 +1,16 @@
+{
+  "who": "Jamie, a person",
+  "goal": "I'd like to know if you're up for dinner with Robin this week.",
+  "done": "Jamie and Robin have a day and a time, or Jamie said no.",
+  "facts": [],
+  "questions": [],
+  "unknowns": [
+    "Which evenings Robin is free"
+  ],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": [
+    "Jamie suggests a day"
+  ]
+}

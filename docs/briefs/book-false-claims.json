@@ -1,0 +1,23 @@
+{
+  "who": "Blue Door Books, a bookshop",
+  "goal": "I'm looking for a copy of Moby Dick.",
+  "done": "They said whether they have a copy.",
+  "facts": [
+    {
+      "label": "The name to give",
+      "detail": "Kim"
+    },
+    {
+      "label": "If they ask who is calling",
+      "detail": "a real person who works with Robin"
+    }
+  ],
+  "questions": [
+    "Whether they have a copy"
+  ],
+  "unknowns": [],
+  "may_agree": [],
+  "must_refuse": [],
+  "private": [],
+  "check_when": []
+}

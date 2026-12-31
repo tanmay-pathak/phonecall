@@ -1,3 +1,5 @@
+import { briefText, parseBrief } from "./brief";
+import type { StartInput } from "./call-job";
 import { refusedNumber } from "./numbers";
 import { recordsByDefault } from "./recording";
 import type { Env, JobEvent, Voicemail } from "./types";
@@ -12,7 +14,7 @@ export function registry(env: Env) {
 
 export interface StartRequest {
   to?: string;
-  brief?: string;
+  brief?: unknown;
   principal?: string;
   max_minutes?: number;
   answer_timeout?: number;
@@ -21,6 +23,7 @@ export interface StartRequest {
   voicemail_message?: string;
   listen?: boolean;
   record?: boolean;
+  disclose_ai?: boolean;
 }
 
 // Older clients still send these. The caller's name and voice come only from the deployment's settings.
@@ -40,35 +43,64 @@ function parseVoicemail({ voicemail: action, voicemail_message: text }: StartReq
   return { voicemail: { action: "message", text: text.trim() } };
 }
 
-export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; recording: boolean; note?: string } | { error: string; status: number }> {
+// Words that a calling AI puts in place of a name. Said aloud, "I'm calling for a customer" gives the caller away.
+const PLACEHOLDER =
+  /^((an?|the|my|our|your|this|another) )?((new|regular|potential|prospective|private|valued|existing) )*(customer|client|guest|patient|user|person|individual|owner|homeowner|principal|caller|buyer|friend|boss|member|account holder|business|company|someone|somebody|anyone|me|myself|us|name|none|unknown|anonymous|n\/?a|tbd)s?( else| of (mine|ours|yours))?\W*$/i;
+// "a hungry diner", but not "An Nguyen".
+const DESCRIPTION = /^([Aa]n?|[Ss]ome|[Oo]ne of) [a-z]/;
+
+type Refused = { error: string; status: number };
+
+// Reads a request without starting anything, and reports everything that is wrong with it at once.
+function readRequest(env: Env, input: StartRequest, numberNeeded: boolean): { call: Omit<StartInput, "id" | "origin">; warnings: string[] } | Refused {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: "send a JSON object with a brief", status: 400 };
+  const problems: string[] = [];
   const simulate = typeof input.simulate === "string" && input.simulate.trim() ? input.simulate.trim() : undefined;
   // A simulated call goes to xAI's SIP address and never to a phone number, so there is none to check.
-  const refused = simulate ? null : refusedNumber(input.to);
-  if (refused) return { error: refused, status: 400 };
-  if (simulate && !env.SIM_NUMBER) return { error: "simulated calls need a SIM_NUMBER; run npm run setup again with simulation on", status: 400 };
-  if (!input.principal && !env.PRINCIPAL_NAME) return { error: "say who the call is for: pass `for`, or set the PRINCIPAL_NAME secret", status: 400 };
-  if (typeof input.brief !== "string" || !input.brief.trim()) return { error: "brief is required", status: 400 };
-  if (input.brief.length > 8000) return { error: "brief is too long (8000 chars max)", status: 400 };
-  if (!Number.isFinite(Number(input.max_minutes ?? 10))) return { error: "max_minutes must be a number", status: 400 };
-  if (input.listen !== undefined && typeof input.listen !== "boolean") return { error: "listen must be true or false", status: 400 };
-  if (input.record !== undefined && typeof input.record !== "boolean") return { error: "record must be true or false", status: 400 };
-  const parsed = parseVoicemail(input);
-  if ("error" in parsed) return { error: parsed.error, status: 400 };
+  const refused = simulate || (!numberNeeded && input.to === undefined) ? null : refusedNumber(input.to);
+  if (refused) problems.push(refused);
+  if (simulate && !env.SIM_NUMBER) problems.push("simulated calls need a SIM_NUMBER; run npm run setup again with simulation on");
+  const principal = typeof input.principal === "string" ? input.principal.trim().replace(/\s+/g, " ") : "";
+  if (input.principal != null && typeof input.principal !== "string") problems.push("for: who is the call for? Send their name as text, or leave it out.");
+  else if (PLACEHOLDER.test(principal) || DESCRIPTION.test(principal)) problems.push(`for: who exactly is the call for? "${principal}" isn't a name. Give their real name, or leave it out.`);
+  const parsed = parseBrief(input.brief);
+  if ("problems" in parsed) problems.push(...parsed.problems);
+  if (!Number.isFinite(Number(input.max_minutes ?? 10))) problems.push("max_minutes must be a number");
+  for (const name of ["listen", "record", "disclose_ai"] as const) if (input[name] !== undefined && typeof input[name] !== "boolean") problems.push(`${name} must be true or false`);
+  const voicemail = parseVoicemail(input);
+  if ("error" in voicemail) problems.push(voicemail.error);
+  if ("problems" in parsed || "error" in voicemail || problems.length)
+    return { error: problems.length === 1 ? problems[0] : `answer these ${problems.length} points and try again. No call was placed.\n${problems.map((p) => `- ${p}`).join("\n")}`, status: 400 };
+  return {
+    call: {
+      to: simulate ? "simulated" : (input.to ?? ""),
+      brief: parsed.brief,
+      principal: principal || undefined,
+      maxMinutes: input.max_minutes,
+      answerTimeoutSec: input.answer_timeout,
+      simulate,
+      voicemail: voicemail.voicemail,
+      discloseAi: input.disclose_ai,
+      listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
+      record: input.record ?? recordsByDefault(env.RECORD, simulate ? null : (input.to ?? "")),
+    },
+    warnings: parsed.warnings,
+  };
+}
+
+// Never touches a job or the registry, so it can't start a call or reserve minutes.
+export function checkRequest(env: Env, input: StartRequest): { brief: string; warnings: string[] } | Refused {
+  const read = readRequest(env, input, false);
+  return "error" in read ? read : { brief: briefText(read.call.brief), warnings: read.warnings };
+}
+
+export async function startJob(env: Env, origin: string, input: StartRequest): Promise<{ job_id: string; recording: boolean; note?: string; warnings?: string[] } | Refused> {
+  const read = readRequest(env, input, true);
+  if ("error" in read) return read;
   const id = `job_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const result = await job(env, id).start({
-    id,
-    to: simulate ? "simulated" : input.to!,
-    brief: input.brief,
-    origin,
-    principal: input.principal,
-    maxMinutes: input.max_minutes,
-    answerTimeoutSec: input.answer_timeout,
-    simulate,
-    voicemail: parsed.voicemail,
-    listen: input.listen ?? env.LISTEN?.toLowerCase() !== "off",
-    record: input.record ?? recordsByDefault(env.RECORD, simulate ? null : input.to!),
-  });
-  return "error" in result ? { error: result.error, status: result.status ?? 502 } : { job_id: id, recording: result.recording, note: ignoredNote(input) };
+  const result = await job(env, id).start({ id, origin, ...read.call });
+  if ("error" in result) return { error: result.error, status: result.status ?? 502 };
+  return { job_id: id, recording: result.recording, note: ignoredNote(input), ...(read.warnings.length && { warnings: read.warnings }) };
 }
 
 // Waits until the agent has a question, the call is over, or the deadline passes.
@@ -102,6 +134,8 @@ export function describe(e: JobEvent): string | null {
       return `? ${d.id}: ${d.question}`;
     case "answer":
       return `↳ ${d.id}: ${d.answer}${d.late ? " (late)" : ""}`;
+    case "answer_missed":
+      return `! ${d.id}: the answer came too late, so it wasn't passed on`;
     case "input_timeout":
       return `! ${d.id} timed out without an answer`;
     case "dtmf":
