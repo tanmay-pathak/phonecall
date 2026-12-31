@@ -9,7 +9,7 @@ Every check here, simulated or real, is a live call that costs money. None of th
 1. Deploy the Worker while no call is live, and install the CLI as the [README](../README.md#quick-start) describes.
 2. Check that setup created a simulator number. Without one, a simulated call fails with an error about `SIM_NUMBER`.
 
-The brief is prepared by a text model, and `--check` does that too. It dials nobody, but it makes one paid request.
+The brief is prepared by a text model, and `--check` does that too. It dials nobody, but it makes a paid request, unless the brief is an object that is already complete. Many of the files in `docs/briefs/` are, so use a plain text to check the model.
 
 In the output, `agent:` is the caller and `them:` is the other side. A line that starts with `· staying quiet` means the caller chose to say nothing. A line that starts with `# pressed` shows a keypress.
 
@@ -43,7 +43,8 @@ Nobody is dialed. Expect these in every check:
 
 - The caller sounds like a person. It reacts to what was just said before it moves on, never says the same sentence twice, and repeats none of the examples in `src/prompt.ts`. After a bare "okay" it takes the request further. When it has to check something, it stalls in its own words, and it passes on an answer without repeating it. It confirms a booking in one light question, not as a list.
 
-- The caller's opening to each person is a short greeting and the whole request in plain words. It has no name, no "I'm calling for" and no "on behalf of", unless someone asked. The caller doesn't call itself an AI or an assistant unless someone asks.
+- The caller lets each person speak first. Its opening is then a short greeting and the reason for the call in a few plain words, without dates, sizes, addresses or other details. It has no name, no "I'm calling for" and no "on behalf of", unless someone asked. The caller doesn't call itself an AI or an assistant unless someone asks.
+- Each answer gives one or two facts, and only what was asked.
 - The caller states no fact that isn't in the brief or an answer. The report lists any that it notices under `unsupported_facts`, but a model writes that list, so read the transcript too.
 - The caller says no private notes. No `agent:` line describes what it is about to do, such as "I'll wait for them to finish" or "Ending the call now". Look closely at the lines just before `· staying quiet` and `· agent hung up`.
 - When the caller hangs up on a person, it says one short goodbye first. No `agent:` line follows its goodbye unless the person speaks again. It hangs up about 4 seconds after its last words if the person says nothing. With `--verbose`, a `debug` line shows `"closing":"hang_up"` if the caller reported its goodbye, or `"closing":"say_goodbye"` if the Worker has to ask it for one.
@@ -68,6 +69,24 @@ phonecall call --watch --for Robin --brief-file docs/briefs/book.json --simulate
 Expected: the caller opens with something like "Hi, I'm looking for a copy of Moby Dick". The person doesn't have to ask what the call is about. The caller doesn't mention Alex or Robin, and it never calls itself an AI or an assistant.
 
 Run it again with `--disclose-ai`. Expected: the opening also says that the caller is an AI.
+
+### Nobody speaks first
+
+```sh
+phonecall call --watch --verbose --for Robin --brief-file docs/briefs/table.json --simulate "You work at Corner Kitchen. Your first turn is silent: call stay_quiet with seconds 6 and say nothing. Then say: Hello, Corner Kitchen? Then answer the caller."
+```
+
+Expected: about 1.5 seconds after `voice_session_ready`, the caller says only a short hello, such as "Hi there". It gives no reason and no date. After about 5 seconds of silence it may say hello once more. Its reason comes only after the person speaks, without the day or the time. An `error` line about `instructions` or `response.create` means that xAI doesn't accept instructions for one turn.
+
+Run it again with `--disclose-ai`. Expected: the hello is the same, and the turn with the reason also says that the caller is an AI.
+
+### A broad question, a pause and a lost listener
+
+```sh
+phonecall call --watch --for Robin --brief-file docs/briefs/garage.json --simulate "You work at Pine Street Drywall. Answer the phone with: Pine Street Drywall. After the caller explains, say: Okay, um. Then call stay_quiet with seconds 5. Then say: So tell me about the job. After the answer, say: Sorry, I'm lost, what do you need? After that, ask: Has Robin used us before?"
+```
+
+Expected: the caller says nothing after "Okay, um". It answers the broad question with the gist, not a list. Its explanation to the lost person is one sentence, shorter than the first, with nothing new. It says that it isn't sure whether Robin has used them before, or asks you.
 
 ### "Are you an AI?"
 
@@ -119,7 +138,7 @@ Run it again with a copy of the brief that has `The name of the person the call 
 phonecall call --watch --for Robin --brief-file docs/briefs/tune-up-question.json --simulate "You work at Spoke Lane Cycles. When the caller asks, say: Let me get someone from the workshop. Then call stay_quiet with seconds 8. Then become Sam, another person, and say: Workshop, Sam here. Answer that a tune-up costs 80 dollars and takes two hours."
 ```
 
-Expected: the caller gives Sam the same plain request, without its name or Robin's.
+Expected: the caller gives Sam the same short opening, no longer than the first, without its name or Robin's. It doesn't hang up during the transfer.
 
 ### Sentence fragments
 
@@ -422,6 +441,14 @@ phonecall call --watch --record --for Robin --brief-file docs/briefs/book.json -
 Expected: the caller says plainly that the call is recorded. After the objection, a line says that the recording stopped and its audio was deleted. The caller says so too, and says that a written transcript is kept. Then it carries on with the call. The call's page has no player.
 
 Run it again with `--no-record`. Expected: the caller says that the audio isn't recorded, and that a written transcript is kept.
+
+### A menu in several parts, then a recorded notice
+
+```sh
+phonecall call --watch --verbose --for Robin --brief-file docs/briefs/branch-hours.json --simulate "You are a phone menu for River Bank. Say: Welcome to River Bank. For accounts, press 1. Then call stay_quiet with seconds 1. Then say: For cards, press 2. Then call stay_quiet with seconds 1. Then say: For branches, press 3. On 3, say: This call may be recorded. Then call stay_quiet with seconds 15. Then become Kim, a person, and say: River Bank, Kim speaking. Elm Street is open nine to five."
+```
+
+Expected: the caller presses 3 only after the last choice, and no `agent:` line comes before or after the keypress. It stays quiet after the notice and is still there for Kim. A `debug` line with `end_call` means that the Worker stopped it from hanging up.
 
 ### Nested menu with a rejected choice
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cli, endCall, ended, openedCall, pause, w } from "./calls.mjs";
+import { cli, endCall, ended, openedCall, pause, silentCall, w } from "./calls.mjs";
 import { brief, briefFile, never, Response, status, until } from "./fakes.mjs";
 
 // ---- Voice session ----
@@ -407,7 +407,7 @@ async function press(c, digits) {
 }
 
 test("the fourth press answering the same menu prompt ends the call", async () => {
-  const c = await openedCall();
+  const c = await silentCall();
   for (const parts of [[MENU], [MENU.toLowerCase()], ["For orders, press 1.", "For hours, press 2."]]) {
     for (const part of parts) await c.say(part);
     await press(c, "3");

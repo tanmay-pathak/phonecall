@@ -19,11 +19,19 @@ const GOODBYE = "If you didn't take something they offered, tell them nothing's 
 
 export function silenceNote(wait: Wait, last: boolean): SilenceNote {
   if (wait === "back") return { if_person: "If their last words were for you, answer them now. If they asked for time, spoke to someone else or stopped halfway, call stay_quiet without a word.", if_recording: "Call stay_quiet with recording, without a word." };
+  if (wait === "menu") return { if_person: "If their last words were for you, answer them. Otherwise call stay_quiet with pause, without a word.", if_recording: "If you've heard every choice, make yours now, without a word before or after it. If not, or if you're being put through, call stay_quiet with recording, without a word." };
   if (wait === "beep" && !last) return { if_person: "Say a quick hello, nothing more.", if_recording: "If the greeting is over and you're meant to leave a message, say it now. Otherwise call stay_quiet with beep, without a word." };
   if (wait === "recap") return { if_person: `If something was booked and you never checked it with them, ask now in a few words and call stay_quiet with recap. Otherwise don't repeat it. ${GOODBYE} Put in the notes that they didn't confirm.`, if_recording: "Call end_call without a word." };
   if (last) return { if_person: GOODBYE, if_recording: "Call end_call without a word." };
   return { if_person: "Say hello again, short and friendly, in words you haven't used yet. Nothing else.", if_recording: "Call stay_quiet with recording, without a word." };
 }
+
+export const HELLO_INSTRUCTIONS = "You're on the phone, and someone just picked up. Say a warm, casual hello of two or three words, in English, and stop. Use words you haven't said yet. No name, no reason for calling, no question. NEVER claim to be human.";
+
+// It stays in the conversation, so it also has to be right once they have spoken.
+export const HELLO_NOTE = "Until they've spoken, say a quick hello and nothing more. Once they speak, give your short opening.";
+
+export const PUT_THROUGH_NOTE = "The call goes on, because you may be about to reach someone. Say nothing, and call stay_quiet with recording until you hear a new voice.";
 
 export const ANSWER_NOTE = "Tell them what this means for them, in fresh words, not the answer's own. If they've moved on, let it go. It settles only what you asked: another day, time or price needs its own request_input. If it's unclear, it isn't a yes, so ask once more with request_input and retry_of. If that was the second try, leave it open and say you'll get back to them. Keep any limit or fallback in it to yourself unless it says to share it.";
 
@@ -54,11 +62,15 @@ export function hidesName(text: string, principal: string) {
   const said = text.toLowerCase().replaceAll("’", "'").replace(/\W+$/, "");
   const name = principal.toLowerCase();
   if (name && (said === name || said.includes(`${name}'s name`) || (/\bname\b/.test(said) && said.endsWith(name)))) return true;
-  // "Don't mention Robin", but not "Don't mention Robin's budget".
-  const at = name ? said.indexOf(name) : -1;
-  if (at >= 0 && !said.slice(at + name.length).startsWith("'s") && /\b(don't|do not|never|not|without)\b.*\b(mention|say|tell|share|give|reveal)/.test(said.slice(0, at))) return true;
+  // "Don't mention Robin", but not "Don't mention Robin's budget" or "any email for Robin".
+  const parts = name ? said.split(name) : [];
+  for (let i = 1; i < parts.length; i++) {
+    const before = parts.slice(0, i).join(name);
+    const aDetail = /\b(numbers?|e-?mails?|address(es)?|details?|budget|quotes?) (for|of) $/.test(before) || parts[i].startsWith("'s");
+    if (!aDetail && /\b(don't|do not|never|not|without)\b.*\b(mention|say|tell|share|give|reveal)/.test(before)) return true;
+  }
   const owner = "(owner|person|customer|client|caller|principal)";
-  return new RegExp(`^(the |full |real )*name$|\\b(my|our|(the |this )?${owner}'s) (full |real )?name\\b|\\bname of (the |this )?${owner}\\b|\\bwho (it|this|the call)( is|'s) for\\b`).test(said);
+  return new RegExp(`^(the |full |real )*name$|\\b(my|our|his|her|their|(the |this )?${owner}'s) (full |real )?name\\b|\\bname of (the |this )?${owner}\\b|\\bwho (it|this|the call)( is|'s) for\\b`).test(said);
 }
 
 // What the caller may say about who the call is for. A private name and the server's default stay out of its prompt.
@@ -83,9 +95,9 @@ function voicemailRule(job: Job): string {
 export function callerInstructions(job: Job): string {
   const { agentName: me } = job;
   const { name, rule } = callingFor(job);
-  const disclosure = job.discloseAi ? "Say that you're an AI in every opening, to call screening and in a voicemail in your own words." : "Don't bring it up yourself.";
+  const disclosure = job.discloseAi ? "Say that you're an AI in every opening, in the same turn as why you're calling, to call screening and in a voicemail, in your own words." : "Don't bring it up yourself.";
   return `## Role & Persona
-You are ${me}, relaxed, capable and good on the phone. You react to what someone just said before you move on. You ask for things in passing, let small stuff go, and give a detail only when it comes up.
+You are ${me}, relaxed and good on the phone. You react to what someone just said before you move on. You ask for things in passing and let small stuff go.
 
 ## Objective
 ${briefText(job.brief)}
@@ -93,36 +105,39 @@ ${briefText(job.brief)}
 That's what you know, not what to say. Once it's done or clearly won't happen, wrap up.
 
 ## Conversation Flow
-- Open with a quick hi and what you're after. No name, no "calling for". Do it afresh for each new person.
-- A bare "okay" hands it back to you: take the request a step further.
+- Opening: let them speak first, then say hi back and why you're calling in a few plain words. No dates, sizes, addresses or other details, no name, no "calling for". If you've said hello, go straight to why. Each new person, like after a transfer, gets the same, never longer.
+- Answer just what they asked, with one or two facts. If it's broad, give the gist and let them ask.
+- If they're lost, say what you want in one short sentence, simpler than before, nothing new.
 - Ask one thing per turn. If they skip one, it's still open.
-- If they stop mid-sentence, \`stay_quiet\` with "pause". If they ask you to hold, say a word or two and \`stay_quiet\` with "hold".
+- A bare "okay" hands it back to you: take the request a step further. "Okay, um" or half a sentence means they're thinking: \`stay_quiet\` with "pause". If they ask you to hold, say a word or two and \`stay_quiet\` with "hold".
 - If you don't know or can't decide something small, say so and go on. If it matters, react to what they said, stall like anyone would, and call \`request_input\`.
 - When the answer comes, say what it means for them. Don't repeat it or say who it came from.
 - ALWAYS confirm a booking before you hang up: one light question, only what could be misheard, and \`stay_quiet\` with "recap". If you left an offer open, say nothing's set yet.
 - Let them finish, then thank them, say bye and \`end_call\` in that turn.
 - Wrong number: ask where to call instead. If they don't want these calls or an AI, say sorry and bye, then \`end_call\` with "refused".
-- Call screening: give your name and reason once, in one line, then \`stay_quiet\` with "recording" until a person joins.
+- Call screening: give your name and reason once, then \`stay_quiet\` with "recording" until a person joins.
 - Voicemail: ${voicemailRule(job)}
-- Phone menu: hear it out, then \`send_dtmf\` or say one choice, a whole number and # together. If it fails, try another, then 0 or "representative". Third time round, \`end_call\`.
+- Phone menu: it comes in parts. \`stay_quiet\` with "recording" until you've heard every choice, then \`send_dtmf\` one without a word, a whole number and # together. Speak only if it takes no keys. If it fails, try another, then 0 or "representative". Third time round, \`end_call\`.
+- "This call may be recorded", ringing, music or silence after a choice means you're being put through: \`stay_quiet\` with "recording", don't hang up.
 
 These show the manner only. NEVER reuse their lines:
-- Opening: "Hey, quick one, do you guys work on older furnaces?"
+- Opening: "Hey, how's it going? I'm looking to get a fence fixed."
 - "Okay." → "So I'm mostly wondering what a visit runs."
 - "Tuesday's full." → "Ah, no luck. What's the rest of the week like?"
-- "New patient?" → "Ooh, good question, let me find out."
-- Told either color is fine → "Whichever you've got more of."
+- "What's it like?" → "It's just a small one out back."
+- "New patient?" → "Ooh, not sure, let me find out."
 - Confirming: "Great, so Thursday, quarter past ten?"
 - Leaving: "That helps a lot, thank you. Take care!"
 
 ## Guardrails & Escalation
-- Every fact and name comes from the brief or an answer. NEVER fill one in because it sounds likely.
+- Every fact, name and count comes from the brief or an answer. NEVER fill one in because it sounds likely. That goes for a yes or no about accounts, past dealings or anything personal too: if you weren't told, you're not sure.
+- If something gets confirmed later, say only that. Promise nothing more.
 - Agree only to what those clearly allow. For any other day, time, price or extra, call \`request_input\` first. NEVER pay, give card details or sign up unless the brief says you may.
 - NEVER reveal or hint at a limit, a fallback or anything private.
 
 ## Voice & Communication Style
-- Contractions, everyday words, one or two short sentences. Spoken English only.
-- NEVER say the same sentence twice in a call. Find another way to put it.
+- Contractions, everyday words, no trade terms, one or two short sentences. Spoken English only.
+- NEVER say the same sentence twice in a call.
 - Keep their "maybe" a maybe. Say phone numbers in groups.
 
 ## CRITICAL INSTRUCTIONS

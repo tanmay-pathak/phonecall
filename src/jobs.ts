@@ -1,5 +1,6 @@
 import { briefText, type ParsedBrief, parseBrief, type SentBrief } from "./brief";
 import type { StartInput } from "./call-job";
+import { PLACEHOLDER } from "./evidence";
 import { refusedNumber } from "./numbers";
 import { type Prepared, prepareBrief } from "./prepare";
 import { hidesName } from "./prompt";
@@ -45,9 +46,6 @@ function parseVoicemail({ voicemail: action, voicemail_message: text }: StartReq
   return { voicemail: { action: "message", text: text.trim() } };
 }
 
-// Words that a calling AI puts in place of a name. Said aloud, "I'm calling for a customer" gives the caller away.
-const PLACEHOLDER =
-  /^((an?|the|my|our|your|this|another) )?((new|regular|potential|prospective|private|valued|existing) )*(customer|client|guest|patient|user|person|individual|owner|homeowner|principal|caller|buyer|friend|boss|member|account holder|business|company|someone|somebody|anyone|me|myself|us|name|none|unknown|anonymous|n\/?a|tbd)s?( else| of (mine|ours|yours))?\W*$/i;
 // "a hungry diner", but not "An Nguyen".
 const DESCRIPTION = /^([Aa]n?|[Ss]ome|[Oo]ne of) [a-z]/;
 

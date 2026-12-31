@@ -3,11 +3,11 @@ import { type Brief, briefGoal, type SentBrief, sentText } from "./brief";
 import { Costs } from "./costs";
 import { Live, unknownCall } from "./live";
 import type { PrepareAttempt } from "./prepare";
-import { ALREADY_SENT_NOTE, ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, HOLD_NOTE, NO_ANSWER_NOTE, NOT_SENT_NOTES, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ALREADY_SENT_NOTE, ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, HELLO_INSTRUCTIONS, HELLO_NOTE, HOLD_NOTE, NO_ANSWER_NOTE, NOT_SENT_NOTES, PUT_THROUGH_NOTE, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
-import { ANSWER_USED_MS, GOODBYE_MS, GOODBYE_SPEECH_MS, LAST_REPLY_MS, type QuietKind, type Wait, WAITS } from "./waits";
+import { ANSWER_USED_MS, GOODBYE_MS, GOODBYE_SPEECH_MS, LAST_REPLY_MS, OPENER_MS, PUT_THROUGH_MS, type QuietKind, type Wait, WAITS } from "./waits";
 import { isObject } from "./evidence";
 import { askForJson, textModels } from "./text-model";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
@@ -86,6 +86,14 @@ function parseArgs(json: string): { parsed: unknown; args: Record<string, any> }
 
 const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+const listsChoices = (text: string) => /\b(press|dial|enter)\b|\b(say|saying) \W*\w+\W* (for|to)\b/i.test(text);
+
+// "This call may be recorded" or "I'll transfer you", but not a menu, a question or a line that is about to end.
+function putsThrough(text: string) {
+  if (listsChoices(text) || /\?\s*$|\b(good)?bye\b|\bclosed\b|\bunavailable\b|\bnot available\b|\bleave (a|your) message\b/i.test(text)) return false;
+  return /\b(may|will|is|are|being) (be )?(being )?(recorded|monitored)\b|\b(transfer|connect|transferring|connecting) (you|your call)\b|\bput(ting)? you through\b|\b(stay|remain) on the line\b|\bplease (hold|wait) (while|for)\b/i.test(text);
+}
+
 // xAI doesn't document the arguments of its send_dtmf tool, so accept any likely field. Null means unknown.
 function pressedKeys(args: Record<string, any>): string | null {
   for (const name of ["digits", "digit", "keys", "key", "tones", "tone", "dtmf", "event", "value"]) {
@@ -140,6 +148,16 @@ export class CallJob extends DurableObject<Env> {
   joining = false;
   simJoining = false;
   openerTimer: ReturnType<typeof setTimeout> | null = null;
+  // The bare hello was asked for, and hasn't been heard yet.
+  helloPending = false;
+  // They have said something. A noise on the line doesn't count.
+  heardWords = false;
+  // The agent has spoken to someone it heard, so the opening is over.
+  opened = false;
+  // When a keypress or a transfer notice last meant that the call is being put through. Null once anything else is heard.
+  putThroughAt: number | null = null;
+  // A menu listed choices, and the agent hasn't spoken, pressed a key or been asked for its choice since.
+  menuHeard = false;
   quietTimer: ReturnType<typeof setTimeout> | null = null;
   simTimer: ReturnType<typeof setTimeout> | null = null;
   simAudioEndsAt = 0;
@@ -728,10 +746,23 @@ export class CallJob extends DurableObject<Env> {
         tools: callerTools(job),
       },
     });
-    // The callee usually said "hello" before the bridge connected; open if they don't speak again.
     this.openerTimer = setTimeout(() => {
-      if (!this.responseActive && !this.userSpeaking) this.respond();
-    }, 1500);
+      if (!this.responseActive && !this.userSpeaking) this.sayHello({ note: HELLO_NOTE });
+    }, OPENER_MS);
+  }
+
+  // These instructions replace the session's for one turn, so the agent has no request to blurt out. The note covers a turn that ignores them.
+  private sayHello(note: { note: string } | SilenceNote) {
+    this.give(note);
+    this.respond(HELLO_INSTRUCTIONS);
+    this.helloPending = true;
+  }
+
+  // They started talking first, so the reply to them is the greeting.
+  private dropHello() {
+    if (!this.helloPending) return;
+    this.helloPending = false;
+    this.cancelTurn();
   }
 
   // The transcript records what our agent heard, so a simulated call exercises the same path as a real one.
@@ -840,12 +871,20 @@ export class CallJob extends DurableObject<Env> {
           .trim();
         if (!text) break;
         this.emit("said", { who: "them", text });
-        this.unansweredPrompt = normalize(`${this.unansweredPrompt} ${text}`);
-        if (this.heardInHold) {
-          this.heardInHold = "words";
-          // The transcript can come after the agent chose to stay quiet.
-          if (this.quietTimer) this.startQuietTimer("hold");
+        this.heardWords = true;
+        this.menuHeard ||= listsChoices(text);
+        this.putThroughAt = putsThrough(text) ? Date.now() : null;
+        // Unless the agent is already answering a person.
+        if (this.putThroughAt && !(this.responseActive && this.spokeThisTurn)) {
+          this.held = "recording";
+          this.heardInHold = null;
+          if (this.quietTimer) this.startQuietTimer("recording");
         }
+        this.unansweredPrompt = normalize(`${this.unansweredPrompt} ${text}`);
+        if (this.heardInHold) this.heardInHold = "words";
+        // The transcript can come after the agent chose to stay quiet.
+        if (this.quietTimer && this.menuHeard) this.startQuietTimer("recording");
+        else if (this.quietTimer && this.heardInHold) this.startQuietTimer("hold");
         break;
       }
       case "input_audio_buffer.speech_started":
@@ -864,6 +903,7 @@ export class CallJob extends DurableObject<Env> {
         this.clearQuietTimer();
         this.clearReplyTimer();
         if (this.openerTimer) clearTimeout(this.openerTimer);
+        this.dropHello();
         break;
       case "input_audio_buffer.speech_stopped":
         this.setSpeaking(false);
@@ -902,6 +942,11 @@ export class CallJob extends DurableObject<Env> {
         break;
       case "error":
         this.emit("error", { message: e.error?.message ?? JSON.stringify(e).slice(0, 300) });
+        // xAI may have refused the hello's own instructions. The note still asks for one.
+        if (this.helloPending && !this.turnUnused) {
+          this.helloPending = false;
+          this.respond();
+        }
         break;
       default:
         if (!this.seenTypes.has(e.type)) {
@@ -923,6 +968,8 @@ export class CallJob extends DurableObject<Env> {
         this.answersUsed();
         // A menu can take a while to connect the call.
         this.held = "recording";
+        this.putThroughAt = Date.now();
+        this.menuHeard = false;
         this.countPress();
         return;
       case "request_input": {
@@ -1000,6 +1047,14 @@ export class CallJob extends DurableObject<Env> {
           notes: args.notes,
           ...(args.outcome === "voicemail" && typeof args.message_left === "boolean" ? { message_left: args.message_left } : {}),
         };
+        const partedWithPerson = args.other_side === "person" && args.goodbye === "this_turn" && this.spokeThisTurn;
+        if (args.outcome !== "voicemail" && !this.goodbyeAsked && !this.hangupPending && !partedWithPerson && this.puttingThrough) {
+          this.held = "recording";
+          this.emit("debug", { end_call: "refused while the call is being put through" });
+          this.output(callId, { status: "not_ended", note: PUT_THROUGH_NOTE }, false);
+          this.startQuietTimer("recording");
+          return;
+        }
         if (args.other_side === "person" && args.outcome !== "voicemail" && !this.goodbyeAsked && !this.hangupPending) {
           const said = args.goodbye === "earlier" || (args.goodbye === "this_turn" && this.spokeThisTurn);
           if (!said || this.awaitingReply || this.userSpeaking) return this.closeCall(callId, endCall, said);
@@ -1020,12 +1075,12 @@ export class CallJob extends DurableObject<Env> {
     if (respond) this.respond();
   }
 
-  private respond() {
+  private respond(instructions?: string) {
     if (!this.agent) return;
     this.clearQuietTimer();
     this.stopClosing();
     this.answerUnused = false;
-    send(this.agent, { type: "response.create" });
+    send(this.agent, { type: "response.create", ...(instructions && { response: { instructions } }) });
     this.responseActive = true;
   }
 
@@ -1058,6 +1113,10 @@ export class CallJob extends DurableObject<Env> {
   // A turn that started without a waiting answer is canceled if it hasn't said anything. flush() then starts one that has the answer.
   private replaceStaleTurn() {
     if (!this.turnUnused || !this.queue.length || this.hangupPending || this.ending) return;
+    this.cancelTurn();
+  }
+
+  private cancelTurn() {
     this.turnUnused = false;
     send(this.agent, { type: "response.cancel" });
     this.cancelTimer = setTimeout(() => {
@@ -1069,11 +1128,13 @@ export class CallJob extends DurableObject<Env> {
 
   private spoke() {
     this.turnUsed();
+    if (this.heardWords) this.opened = true;
     this.answerUnused = false;
     // Only its first words count, because the transcript can end after a tool call.
     if (!this.spokeThisTurn) {
       this.leftWaiting = true;
       this.heardInHold = null;
+      this.menuHeard = false;
       if (!this.hangupPending) this.answersUsed();
       // Words are for a person, who gets a person's wait.
       if (this.held === "recording") this.held = null;
@@ -1095,7 +1156,7 @@ export class CallJob extends DurableObject<Env> {
   }
 
   private turnUsed() {
-    this.turnUnused = false;
+    this.turnUnused = this.helloPending = false;
     if (this.cancelTimer) clearTimeout(this.cancelTimer);
     this.cancelTimer = null;
   }
@@ -1108,18 +1169,21 @@ export class CallJob extends DurableObject<Env> {
   // The agent chose silence, so nothing else would make it speak if the other side is silent too.
   private startQuietTimer(kind: Wait, graceMs = 0) {
     this.clearQuietTimer();
-    const wait = this.heardInHold === "words" ? "back" : kind;
+    const wait = (kind === "recording" || kind === "pause") && this.menuHeard ? "menu" : this.heardInHold === "words" ? "back" : kind;
     const { afterMs, checks } = WAITS[wait];
     this.quietTimer = setTimeout(
       () => {
         this.quietTimer = null;
         if (!this.canPrompt) return;
         if (wait === "back") this.heardInHold = null;
+        else if (wait === "menu") this.menuHeard = false;
         else this.unanswered++;
         const last = this.unanswered >= checks;
         // The call ends even if the agent doesn't end it.
         if (last) this.endUnanswered();
-        this.prompt(silenceNote(wait, last));
+        const note = silenceNote(wait, last);
+        if (wait === "hello" && !last && !this.heardWords) this.sayHello(note);
+        else this.prompt(note);
       },
       Math.max(this.audioEndsAt - Date.now(), 0) + afterMs + graceMs,
     );
@@ -1135,7 +1199,7 @@ export class CallJob extends DurableObject<Env> {
   // Not while a question to the owner is open: that prompts the agent by itself when it is answered or times out.
   private waitForReply() {
     if (this.userSpeaking || this.closing || this.hangupPending || this.questions("pending").length) return;
-    this.startQuietTimer(this.held ?? "reply", this.audioPlaying ? PLAYBACK_GRACE_MS : 0);
+    this.startQuietTimer(this.held ?? (this.puttingThrough ? "recording" : this.opened || this.unanswered ? "reply" : "hello"), this.audioPlaying ? PLAYBACK_GRACE_MS : 0);
   }
 
   private startNoReplyTimer() {
@@ -1152,6 +1216,10 @@ export class CallJob extends DurableObject<Env> {
     this.awaitingConfirmation = true;
   }
 
+  private get puttingThrough() {
+    return this.putThroughAt !== null && Date.now() - this.putThroughAt < PUT_THROUGH_MS;
+  }
+
   private get canPrompt() {
     return !!this.agent && !this.responseActive && !this.userSpeaking && !this.replyTimer && !this.hangupPending && !this.ending;
   }
@@ -1162,7 +1230,7 @@ export class CallJob extends DurableObject<Env> {
   }
 
   // Tell the agent something with a check_messages tool result. A plain system message gets ignored by the model.
-  private give(result: { answers: Answer[]; note?: string } | SilenceNote) {
+  private give(result: { answers: Answer[]; note?: string } | { note: string } | SilenceNote) {
     const callId = `call-msg-${Date.now()}`;
     send(this.agent, { type: "conversation.item.create", item: { type: "function_call", call_id: callId, name: "check_messages", arguments: "{}" } });
     send(this.agent, toolOutput(callId, result));

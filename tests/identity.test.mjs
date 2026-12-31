@@ -111,8 +111,8 @@ const line = (text, start) => text.split("\n").find((l) => l.trimStart().startsW
 
 test("the opening is a plain request without a name, and only screening and voicemail get one unasked", async () => {
   const text = await told({ principal: "Robin", voicemail: "message" });
-  const opening = line(text, "Open with");
-  assert.match(opening, /what you're after\. No name, no "calling for"/);
+  const opening = line(text, "Opening: let");
+  assert.match(opening, /why you're calling in a few plain words.*no name, no "calling for"/);
   assert.doesNotMatch(opening, /Alex|Robin/);
   assert.match(text, /say your name only when asked or needed\. Bookings go under the brief's name/);
   assert.match(line(text, "Call screening"), /give your name and reason/);
@@ -134,7 +134,7 @@ test("a private name is never offered, and never made up", async () => {
   for (const item of ["Robin", "Robin's name", "My name", "The name of the person the call is for", "Name: Robin"]) {
     const text = await told({ principal: "Robin", voicemail: "message", brief: brief({ private: [item] }) });
     assert.match(text, /If they ask who it's for, you'd rather not give a name/, item);
-    assert.match(text, /Every fact and name comes from the brief or an answer\. NEVER fill one in/, item);
+    assert.match(text, /Every fact, name and count comes from the brief or an answer\. NEVER fill one in/, item);
     assert.doesNotMatch(text.replace(`- ${item}`, ""), /Robin/, item);
   }
   // Something else that is private doesn't hide the name.
@@ -159,7 +159,7 @@ test("a placeholder instead of a name is refused with a question over HTTP, MCP 
 
 test("the caller is told to disclose upfront when the call asks for it", async () => {
   const text = await told({ disclose_ai: true });
-  assert.match(text, /Say that you're an AI in every opening, to call screening and in a voicemail/);
+  assert.match(text, /Say that you're an AI in every opening, in the same turn as why you're calling, to call screening and in a voicemail/);
   assert.doesNotMatch(text, /Don't bring it up yourself/);
   assert.doesNotMatch(await told({ disclose_ai: false }), /in every opening/);
 });

@@ -139,6 +139,9 @@ test("there is no line for a copy of the audio that Twilio never sent", async ()
 test("the text sent to the voice model is counted, but not tool results, and its raw usage is kept", async () => {
   const c = await w.call({ summary }, { record: false });
   await c.connect();
+  await until("the hello", () => c.prompts() === 1);
+  await c.say("Hello?");
+  c.voice({ type: "response.output_audio_transcript.done", transcript: "Hi, I'd like to order a pizza." });
   c.voice({ type: "response.done", response: { usage: { billable_audio_seconds: 7 } } });
   c.tool("check_messages", "{}");
   await until("the tool result", () => c.outputs().length === 1);
@@ -150,7 +153,8 @@ test("the text sent to the voice model is counted, but not tool results, and its
   await c.twilio("completed", { CallDuration: "60" });
   await c.done();
   const texts = line(await settled(c), "Text sent to the voice model");
-  assert.deepEqual([texts.state, texts.micros], ["estimated", 4000]);
+  // One with the hello, and one with the answer.
+  assert.deepEqual([texts.state, texts.micros], ["estimated", 8000]);
   const { voiceUsage } = (await c.api("GET", `/jobs/${c.id}`)).body;
   assert.deepEqual(voiceUsage.map(({ role, usage }) => [role, usage]), [["agent", { billable_audio_seconds: 7 }]]);
 });
@@ -201,7 +205,7 @@ test("failed lookups leave the call and its report alone", async () => {
 });
 
 test("a call that nobody answered has no second leg and no voice session", async () => {
-  const c = await w.call({ legs: () => Response.json({ calls: [] }), price: () => Response.json(price("-0.00100")) });
+  const c = await w.call({ legs: () => Response.json({ calls: [] }), price: () => Response.json(price("-0.00100")) }, { brief: "Order a pizza." });
   await c.twilio("no-answer", { CallDuration: "0" });
   await c.done();
   const costs = await settled(c);
@@ -210,7 +214,7 @@ test("a call that nobody answered has no second leg and no voice session", async
 });
 
 test("a call that Twilio refused costs only what preparing its brief did, and asks for no price", async () => {
-  const c = await w.call({ dial: status(400) });
+  const c = await w.call({ dial: status(400) }, { brief: "Order a pizza." });
   await c.done();
   const costs = await open(c);
   assert.deepEqual([costs.lines.map((l) => l.label), costs.total.micros, lookups(c)], [["Preparing the brief"], 0, 0]);

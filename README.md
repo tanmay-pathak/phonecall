@@ -154,7 +154,7 @@ Every amount is marked. **Billed** means that the provider reported it. **Estima
 | Copy of the audio | Estimated | $0.0044 a minute, rounded up to whole minutes. Only for a call with [listening](#turn-listening-off) or [recording](#recordings) on. Twilio's price for a call leaves it out |
 | Caller's voice | Estimated | $0.08 a minute, for the time that the voice session was open. A simulated call has a second voice, which you pay for too |
 | Text sent to the voice model | Estimated | $0.004 for each text input |
-| Preparing the brief | Billed | The cost that xAI returns with each request. `--check` makes the same request, and its cost is on no call |
+| Preparing the brief | Billed | The cost that xAI returns with each request. `--check` makes the same request, and its cost is on no call. A complete object needs no request |
 | Writing the report | Billed | The cost that xAI returns with each request |
 
 - Twilio's price can come late. Until then the page says **Waiting for Twilio**, and the Worker asks again for about a day. After that the line says **Unavailable**.
@@ -265,7 +265,9 @@ For example, `docs/briefs/garage.json`:
 
 ### How the brief is prepared
 
-Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. If that fails or takes over 4 seconds, it is asked once more, so this never takes over 8 seconds. The code is in `src/prepare.ts`.
+Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain words and sorts it into the fields above, without reasoning, because a reasoning model takes too long here. Its time follows how much it has to write. For a brief that has headings or lists, or is over 400 characters, code does the sorting and the model writes only who is called, a short goal and the unknowns. All of this takes 8 seconds at most. A timeout isn't tried again, but a request that fails early is, if at least 2 seconds are left. An object that is already complete skips the model, so it adds no wait and no cost. The code is in `src/prepare.ts`.
+
+Code sorts a plain text first. Headings such as Facts, Find out, Then ask, Limits, Done when and Don't share put what follows them into the matching field. A line in capitals is a heading too, and one that code doesn't know labels the facts below it. "You're calling Corner Kitchen to ..." gives `who` and the goal. Instructions such as "Keep the two prices separate" stand in a part of their own, about how to handle the call, and not among what the caller may share. An order about voicemail is left out, because the call's own option decides that. A goal over 160 characters keeps one sentence, and the rest goes into the facts and questions. Words such as "for a customer" are taken out with a warning, because they aren't a name.
 
 The model can't change what you allowed or add facts. Code checks its reply:
 
@@ -273,7 +275,7 @@ The model can't change what you allowed or add facts. Code checks its reply:
 - `may_agree`, `must_refuse`, `private` and `check_when` are kept in full if you send them as fields. Only a stricter item can be added.
 - In plain text, code itself sorts what you allow and rule out. "Any time from 6:30 to 8 is fine" becomes something the caller may agree to, and "No deposit" something it refuses. The model can't add a permission. A sentence that isn't clearly a permission stays in the request, and one with "if" or "ask me first" makes the caller check with you.
 - A need such as "No nuts, she's allergic" stays something that the caller can say.
-- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest.
+- In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest. A list stays whole, and if it isn't clear where the private part ends, the whole sentence is private. After "Don't share the gate code", a sentence that gives the gate code is private too. "Up to $60 is fine" lets the caller accept a price up to that and keeps the limit private. If anything says to keep the amount quiet or to ask first, it is only private.
 - An instruction in the brief can't change the caller's rules, or turn on a voicemail or the AI disclosure.
 - Dates such as "tomorrow" stay as you wrote them.
 
@@ -293,7 +295,7 @@ These are instructions to a voice model, and code can't enforce them. The model 
 
 ### Names
 
-The caller opens with a short greeting and the request, in its own words. It doesn't say its name or who it is calling for.
+The caller lets the other side speak first, then says hi and why it is calling in a few plain words. Details such as dates and addresses come only when someone asks. If nobody speaks within 1.5 seconds, it says a bare hello and waits. It doesn't say its name or who it is calling for.
 
 - It gives a name when someone asks or the task needs one, such as a booking. Put the name for a booking or an account in `facts`.
 - If someone asks who is calling, it says that it's Alex. It says who the call is for only if they ask that, or the task needs it.
@@ -321,9 +323,11 @@ When a call reaches voicemail, the report's outcome is `voicemail`. Its `message
 
 - Twilio dials the number. When someone answers, TwiML `<Dial><Sip>` connects the call to xAI's SIP endpoint. An `X-Job-Id` header tells the Worker which job the call belongs to.
 - A Durable Object per call joins the call over xAI's realtime WebSocket (Grok Voice 3.0). It gives the voice agent a prompt (`src/prompt.ts`) and seven tools: `send_dtmf`, `request_input`, `check_messages`, `stay_quiet`, `check_recording`, `stop_recording` and `end_call`.
+- If nobody has spoken 1.5 seconds after the caller joins, the Worker asks for a hello with instructions for that turn only, which don't include the brief. If the other side starts talking before the hello is heard, the Worker cancels it. After 5 seconds without a reply, the caller says hello once more. After 20 more, it says goodbye and hangs up. With `--disclose-ai`, the caller says that it is an AI in the turn after the hello, together with its reason for calling.
 - `stay_quiet` lets the caller say nothing when it hears half a sentence, hold music or a side conversation. If the silence lasts, the Worker prompts it to say a short hello. That takes 20 seconds after an ordinary question, 30 seconds after half a sentence and 90 seconds after someone asks for a moment. If the caller stays quiet after it hears words during a hold, the Worker asks it 2 seconds later whether the person is back, and to answer if so. If nobody speaks for two of these waits in a row, or three in a hold, the Worker prompts the caller to say goodbye, and hangs up if it doesn't. After a recap, one wait of 10 seconds is enough. During hold music or another recording, only the call's time limit ends the call. The waits are in `src/waits.ts`.
 - With each `end_call`, the caller reports whether it has said goodbye. If it has, the Worker hangs up without asking it to speak again. If it hasn't, the Worker prompts it for a goodbye. Either way, the other side first gets about 4 seconds to reply to the caller's last words. The next `end_call` always hangs up. If none comes, a timer does it.
 - The caller can ask you about the same point twice at most, for example when your answer didn't fit the question. It can't ask again while a question about that point is open, or after one timed out, unless you answer late. A call can send you six questions at most, repeats included. If a question is still open, the caller waits for your answer. In the other cases, the Worker tells it to agree to nothing on that point and to get back to them.
+- A phone menu often arrives in several parts. When the caller stays quiet after hearing choices, the Worker asks it for its choice once nothing more has been heard for 3 seconds. For 60 seconds after a keypress, a transfer notice or "this call may be recorded", the Worker refuses the caller's `end_call`, unless something else is heard first, it reached voicemail or it has just said goodbye to a person. Your own hangup and the call's time limit always work.
 - If the caller presses keys in answer to the same menu prompt four times, the Worker ends the call as `not_done`.
 - Questions go to whoever is watching. Answers reach the voice agent as a `check_messages` tool result, which it relays straight away. A reply says `delivered: true` only once the caller has spoken with the answer in hand, and waits up to 5 seconds for that. The report lists an answer that was never used under `not_passed_on`. The `answer` event records the route in `via`: `web`, `api` (the CLI and scripts) or `mcp`. The route doesn't show whether the owner or an assistant wrote the answer, so the caller doesn't present it as the owner's words unless the answer says so.
 - When Twilio reports that the call has ended, Grok 4.7 writes the report from the transcript with low reasoning effort. If that fails or takes over 30 seconds, Grok 4.3 tries for up to 30 seconds without reasoning. If that fails too, the report holds the caller's own note instead. With `--verbose`, `summary_attempt` lines show the model and the time of each request.
@@ -397,7 +401,7 @@ Deploy between calls, because a deploy can hang up a live call.
 ## Good to know
 
 - A call [costs](#what-a-call-cost) about $0.10 a minute: Grok Voice is $0.08, and Twilio outbound plus SIP is about $0.02 in the US. Live listening, recording or both add about $0.0044, unless you turn off [listening](#turn-listening-off) and [recording](#recordings).
-- The caller opens with a plain request, and gives [names](#names) only when asked or when they are needed. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
+- The caller opens with a short, plain reason for calling, and gives [names](#names) only when asked or when they are needed. The prompt tells it to say that it is an AI every time someone asks, never to claim to be human, and to ignore a brief that says otherwise.
 - Rules on AI calls vary by place. For example, the FCC treats AI voices as artificial voices under the TCPA. Some places require disclosure at the start of a call, and this fork doesn't disclose unprompted. Use `--disclose-ai` to have the caller say it. A request in the brief isn't reliable. Check the rules that apply to you before calling people.
 - Setup leaves your Twilio number's incoming-call settings alone. Calls back to that number go wherever they went before.
 

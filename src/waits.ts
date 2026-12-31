@@ -1,6 +1,8 @@
 // Every wait in a conversation, counted from the end of the caller's last words.
 // `checks` is how many of these waits in a row, with nobody heard, lead to a goodbye and the hangup.
 export const WAITS = {
+  // Nobody has answered the hello yet. By 5 seconds a silent caller sounds like a dead line. The next silent wait is a longer one, for someone slow.
+  hello: { afterMs: 5_000, checks: 2 },
   // An ordinary question. Long enough to think, short enough that a person would ask if you're there.
   reply: { afterMs: 20_000, checks: 2 },
   // They stopped in the middle of a sentence, so they are probably working something out.
@@ -11,13 +13,20 @@ export const WAITS = {
   back: { afterMs: 2_000, checks: Infinity },
   // Hold music can last as long as the call may, so only the call's time limit ends this one.
   recording: { afterMs: 60_000, checks: Infinity },
+  // A menu listed choices and stopped. Longer than the pause between two choices, shorter than most menus wait for a key.
+  menu: { afterMs: 3_000, checks: Infinity },
   // The tone follows a greeting within seconds.
   beep: { afterMs: 4_000, checks: 5 },
   // A yes or no at the end of the call, but they may compare it with what they wrote down.
   recap: { afterMs: 10_000, checks: 1 },
 };
 export type Wait = keyof typeof WAITS;
-export type QuietKind = Exclude<Wait, "reply" | "back">;
+export type QuietKind = Exclude<Wait, "hello" | "reply" | "back" | "menu">;
+
+// How long the line gets to speak first. The callee usually said "hello" before the bridge connected.
+export const OPENER_MS = 1_500;
+// How long a keypress or a transfer notice keeps the agent from hanging up, unless something else is heard sooner.
+export const PUT_THROUGH_MS = 60_000;
 
 // How long a reply waits to see the caller use the answer, before it says that it hasn't been passed on yet.
 export const ANSWER_USED_MS = 5_000;

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare, Response, WebSocketPair } from "miniflare";
+import { HELLO_NOTE } from "../src/prompt.ts";
 
 export { Response };
 
@@ -223,6 +224,8 @@ class FakeCall {
     this.sent = [];
     this.simCallId = `xai-sim-${n}`;
     this.simSent = [];
+    // A test sets this to finish the agent's turns itself.
+    this.holdTurns = false;
   }
 
   // A fresh stub each time, because a restart breaks existing ones.
@@ -307,9 +310,9 @@ class FakeCall {
     this.voice({ type: "response.function_call_arguments.done", name, call_id: `tool-${randomUUID()}`, arguments: args });
   }
 
-  // What the Worker returned from tool calls, including ones it added itself.
+  // What the Worker returned from tool calls, including ones it added itself, but not the note with the first hello.
   outputs() {
-    return this.sent.filter((m) => m.item?.type === "function_call_output").map((m) => JSON.parse(m.item.output));
+    return this.sent.filter((m) => m.item?.type === "function_call_output").map((m) => JSON.parse(m.item.output)).filter((o) => o.note !== HELLO_NOTE);
   }
 
   answersGiven() {
@@ -319,6 +322,10 @@ class FakeCall {
   // How many times the Worker asked the voice agent to speak.
   prompts() {
     return this.sent.filter((m) => m.type === "response.create").length;
+  }
+
+  cancels() {
+    return this.sent.filter((m) => m.type === "response.cancel").length;
   }
 
   async watch(after = 0, timeout = 0) {
@@ -380,7 +387,7 @@ async function network(req, calls, unexpected, preparing) {
       server.addEventListener("message", (m) => {
         const event = JSON.parse(m.data);
         (sim ? c.simSent : c.sent).push(event);
-        if (event.type === "response.create") server.send(JSON.stringify({ type: "response.done" }));
+        if (event.type === "response.create" && !c.holdTurns) server.send(JSON.stringify({ type: "response.done" }));
       });
       c[sim ? "simWs" : "ws"] = server;
       return new Response(null, { status: 101, webSocket: client });

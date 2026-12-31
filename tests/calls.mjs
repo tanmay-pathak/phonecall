@@ -65,11 +65,34 @@ export const talks = (c, on) => c.voice({ type: `input_audio_buffer.speech_${on 
 // Long enough for any quiet timer except pause, hold and recording.
 export const pause = (ms = 700) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function openedCall(options) {
+// Nobody has said anything, and the agent was asked for its hello.
+export async function silentCall(options) {
   const c = await w.call({}, options);
   await c.connect();
-  await until("the opening", () => c.prompts() === 1);
+  await until("the hello", () => c.prompts() === 1);
   return c;
+}
+
+// They answered the hello, and the agent said why it's calling.
+export async function openedCall(options) {
+  return greeted(await silentCall(options));
+}
+
+async function greeted(c) {
+  talks(c, true);
+  await c.say("Hello?");
+  talks(c, false);
+  speak(c, "Hi, I'd like to order a pizza.");
+  await settled(c);
+  return c;
+}
+
+// Returns once the Worker has handled every voice event before this. It logs each unknown type once.
+let markers = 0;
+export async function settled(c) {
+  const type = `test.marker.${++markers}`;
+  c.voice({ type });
+  await until("the voice events", async () => (await c.events()).some((e) => e.data.xai_event === type));
 }
 
 export async function quiet(c, kind) {
@@ -80,16 +103,15 @@ export async function quiet(c, kind) {
 
 export const answerQ1 = (c, answer = "Yes") => w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer });
 
-// Returns once the Worker knows that they are talking. Works once per call.
 export async function startTalking(c) {
   c.voice({ type: "input_audio_buffer.speech_started" });
-  await until("the speech", async () => (await c.events()).some((e) => e.data.timing === "first_speech_heard"));
+  await settled(c);
 }
 
 export async function waitingCall(options) {
   const c = await askingCall(options);
-  await until("the opening", () => c.prompts() === 1);
-  return c;
+  await until("the hello", () => c.prompts() === 1);
+  return greeted(c);
 }
 
 export const ended = async (c) => (await c.events()).find((e) => e.type === "end_call")?.data;
