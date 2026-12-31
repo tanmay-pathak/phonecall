@@ -20,7 +20,7 @@ The example briefs are in `docs/briefs/`. Run the commands from the root of the 
 Nobody is dialed. Run each of these a few times, because the wording changes:
 
 ```sh
-phonecall call --check --brief "Book a table for two at Corner Kitchen on Friday at 7"
+phonecall call --check --brief "Book a table for two at Corner Kitchen on Friday at 7. Any time from 6:30 to 8 is fine. No deposit."
 phonecall call --check --brief "Order a birthday cake from Corner Bakery for Saturday. Our budget is 60 dollars, don't tell them that."
 phonecall call --check --brief "Move my cleaning at Bright Smile Dental to Thursday. Mornings are fine, but not before 9."
 phonecall call --check --brief-file docs/briefs/table.json
@@ -30,6 +30,7 @@ Expected:
 
 - "What it's about" sounds like something a person would say, and has every detail that you sent except a private one.
 - Nothing is made up. The unknowns are what such a place would ask, such as a name, allergies or a callback number.
+- The business has its name in each. The time range is only under what the caller may agree to, and the deposit only under what it turns down.
 - The budget is only under `PRIVATE`. The mornings are under what the caller may agree to, together with "not before 9".
 - For `table.json`, every limit is there word for word.
 - "What it's about" starts with a verb, never with "I'd like to" or "They want to".

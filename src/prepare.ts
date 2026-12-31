@@ -1,5 +1,5 @@
 import { type Brief, type ParsedBrief, plainGoal, purpose, type SentBrief, sharedPrivate, withoutOpener } from "./brief.ts";
-import { aboutTheCaller, alreadyAnswered, clauses, content, exactTokens, find, hidden, isObject, lines, merged, newWords, oneLine, orders, overlaps, read, repeats, sentenceAround, type Span, stem, supported, without, wordsOf } from "./evidence.ts";
+import { aboutTheCaller, alreadyAnswered, clauses, content, exactTokens, find, hidden, isObject, lines, merged, names, newWords, oneLine, orders, overlaps, read, repeats, sentenceAround, type Span, stem, supported, without, wordsOf } from "./evidence.ts";
 import { hidesName } from "./prompt.ts";
 import { FAST_MODEL, request } from "./text-model.ts";
 import type { Env } from "./types";
@@ -32,7 +32,8 @@ Reply with one JSON object:
 - Every quote is copied letter for letter from the input. An item without one is thrown away.
 - Add nothing. Every number, name, date, price and reason comes from the input. Leave out what isn't there.
 - "goal" is a note, not a line to say. Never write "I'd like to", "I want to" or "They want to". Keep every detail of the request in it.
-- "facts" holds only what the goal doesn't already say.
+- "facts" holds only what the goal doesn't already say. What the caller may accept or has to refuse is never a fact or part of the goal: "Any time from 6 to 8 is fine" goes in "may_agree", and "No deposit" in "must_refuse". A need, like "No nuts, she's allergic", is a fact.
+- "who" is the name as the input has it.
 - Keep dates as they are worded: "tomorrow" stays "tomorrow". Don't work out a date or a timezone.
 - "may_agree" holds only what the input clearly allows. "must_refuse" is what it rules out, "check_when" is when it says to ask first, and "private" is what it says not to mention, and any budget or upper limit.
 - Nothing private goes in the goal, the facts or the questions.
@@ -61,8 +62,6 @@ const CANCEL = /\bcancel/i;
 // Not something for the brief: the call has its own option for it.
 const VOICEMAIL = /\bleave (them )?(a |the )?(voicemail|message)\b/i;
 const NEGATIVE = /\b(no|not|never|none|without|nothing|\p{L}+n't)\b/iu;
-const ALLOWS = /\b(you (can|may)|ok|okay|fine|works?|agree|accept|allowed|up to|anytime|either|flexible|happy (to|with)|good with|yes to|go ahead|approved?)\b/i;
-const NOT_ALLOWED = /^(find out|ask|check|see)\b|\b(not|\w+n't) (be )?(ok|okay|fine|work|allowed|accept|agree|flexible|happy)|\?$/i;
 const REFUSES = /\b(no|not|never|without|refuse|decline|avoid|say no|turn down|\w+n't)\b/i;
 const ASKS_FIRST = /\b(ask|check|confirm|run it by|let (me|us) know|call (me|us)|first|before)\b/i;
 // A goal that the caller could read out as it is.
@@ -82,18 +81,18 @@ interface Source {
   name: string;
 }
 
-function readSource(sent: SentBrief, brief: Brief, name: string, reply: Item, hiddenName: boolean): Source {
+function readSource(sent: SentBrief, brief: Brief, taken: Span[], name: string, reply: Item, hiddenName: boolean): Source {
   const isText = typeof sent === "string";
   const shareable = isText ? lines(sent) : [brief.who, brief.goal, brief.done, ...brief.facts.map((f) => `${f.label}: ${f.detail}`), ...brief.questions, ...brief.unknowns].filter(Boolean);
-  const limits = isText ? [] : [...brief.may_agree, ...brief.must_refuse, ...brief.private, ...brief.check_when];
-  const all = [...shareable, ...limits];
+  const limits = [...brief.may_agree, ...brief.must_refuse, ...brief.check_when, ...(isText ? [] : brief.private)];
+  const all = isText ? shareable : [...shareable, ...limits];
   // Someone who sends fields has chosen what is private, so only a goal that holds a secret itself is split.
   const goalAt = brief.who ? 1 : 0;
   const given = brief.facts.map((f) => `${f.label}: ${f.detail}`).join(" | ");
   const secret = isText ? merged(all, [...hidden(all), ...items(reply.private).flatMap(({ quote }) => find(all, quote))]) : hidden([brief.goal]).filter((span) => !supported(read([brief.goal], span), given)).map((span) => ({ ...span, segment: goalAt }));
   const secrets = secret.map((span) => read(all, span));
   const hideName = hiddenName || (!!name && secrets.some((text) => hidesName(text, name)));
-  const open = without(shareable, [...secret, ...orders(shareable)]);
+  const open = without(shareable, [...secret, ...taken, ...orders(shareable)]);
   if (name && !hideName) open.push(name);
   return { open, all, secret, closed: [...limits, ...secrets, hideName ? name : ""].join(" | "), name: hideName ? "" : name };
 }
@@ -101,25 +100,26 @@ function readSource(sent: SentBrief, brief: Brief, name: string, reply: Item, hi
 // Keeps from a model's reply only what the input supports. What was sent as fields is carried over as it is.
 export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, name = "", hiddenName = false): Brief {
   const { brief } = parsed;
-  const source = readSource(sent, brief, name, reply, hiddenName);
+  const source = readSource(sent, brief, parsed.terms, name, reply, hiddenName);
   const open = source.open.join(" | ");
   const spoken = open.toLowerCase().match(/\p{L}+/gu) ?? [];
   const isIn = (group: string[], word: string) => group.some((other) => stem(other) === stem(word));
-  const has = (field: keyof Brief) => parsed.sent.includes(field);
 
   // Everyday words are fine. A new number, name, reason or anything that only a private item says isn't.
   const leaks = (words: string) => {
     const closed = new Set(content(source.closed));
     const known = new Set(content(open));
-    return content(words).some((w) => closed.has(w) && !known.has(w));
+    return content(words).some((w) => closed.has(w) && !known.has(w) && !OUTCOME.has(w));
   };
   const allowed = (words: string, from = open) => !!words && !aboutTheCaller(words) && !leaks(words) && supported(words, from);
   const grounded = (words: string, extra: Set<string> = new Set()) =>
     allowed(words) && newWords(words, open).every((w) => extra.has(w) || SAME.some((group) => isIn(group, w) && spoken.some((known) => isIn(group, known))));
 
+  // Where the input says it. A model often forgets the quote, and then its own words will do if they stand in the input.
+  const locate = (quote: unknown, words: string): Span | undefined => find(source.open, quote)[0] ?? find(source.open, words)[0];
+
   // Its wording if that says nothing new, or else the input's own words.
-  const quoted = (words: string, quote: unknown): string => {
-    const span = find(source.open, quote)[0];
+  const quoted = (words: string, span?: Span): string => {
     if (!span) return "";
     const clause = clauses(source.open).find((c) => overlaps(c, span)) ?? span;
     const own = read(source.open, { segment: span.segment, start: Math.min(span.start, clause.start), end: Math.max(span.end, clause.end) });
@@ -130,55 +130,59 @@ export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, na
   // A name has no sentence around it, so without a wording that holds up it's the quote alone.
   const called = (words: string, quote: unknown): string => {
     const span = find(source.open, quote)[0];
-    if (!span) return "";
-    if (grounded(words)) return words;
-    return span.end - span.start <= 60 ? read(source.open, span) : "";
+    if (span && grounded(words)) return words;
+    // "Corner Bakery, the bakery" is the name and a description, and only the name has to be in the input.
+    const own = span ?? [words, ...words.split(/,| - | \(/)].filter((part) => content(part).length).flatMap((part) => find(source.open, part))[0];
+    return own && own.end - own.start <= 60 ? read(source.open, own) : "";
   };
 
   // Limits are always in the words of the input: the whole sentence, so that no condition is lost.
-  const limit = (list: unknown, accept: (sentence: string) => boolean = () => true) =>
+  // What code has sorted already stays where it is.
+  const sorted = typeof sent === "string" ? [...brief.may_agree, ...brief.must_refuse, ...brief.check_when] : [];
+  const limit = (list: unknown, accept: (sentence: string) => boolean) =>
     items(list).flatMap(({ quote }) => {
       const span = find(source.all, quote)[0];
       const sentence = span ? sentenceAround(source.all, span).trim() : "";
-      return sentence && !aboutTheCaller(sentence) && accept(sentence) ? [sentence] : [];
+      return sentence && !aboutTheCaller(sentence) && !sorted.some((term) => sentence.includes(term) || term.includes(sentence)) && accept(sentence) ? [sentence] : [];
     });
   const add = (own: string[], more: string[]) => [...own, ...more.filter((item, i) => ![...own, ...more.slice(0, i)].some((other) => other.toLowerCase() === item.toLowerCase()))];
 
   // "They want to" is only the model's way to put it, unless the input talks about what "they" want.
   const worded = text(reply.goal);
   const wanted = purpose(/\bthey\b/i.test(open) ? worded : worded.replace(/^they(?:'d like| would like| want| need) to (?=\p{L})/iu, ""));
-  const asSent = typeof sent === "string" ? plainGoal(lines(sent), source.secret) : plainGoal([brief.goal], source.secret.map((span) => ({ ...span, segment: 0 })));
+  const asSent = typeof sent === "string" ? plainGoal(lines(sent), [...source.secret, ...parsed.terms]) : plainGoal([brief.goal], source.secret.map((span) => ({ ...span, segment: 0 })));
   const facts = [...brief.facts];
   // Which of the added ones say nothing that a goal doesn't. A lone "2" that stands in two places may mean two things.
-  const inGoal = (quote: unknown, words: string, goal: string) => repeats(`${words} ${quote}`, goal) && (wordsOf(String(quote)).length > 1 || find(source.open, quote).length === 1);
-  const quotes = new Map<Brief["facts"][number], unknown>();
+  const inGoal = (quote: string, words: string, goal: string) => repeats(`${words} ${quote}`, goal) && (wordsOf(quote).length > 1 || find(source.open, quote).length === 1);
+  const quotes = new Map<Brief["facts"][number], string>();
   for (const { label, detail, quote } of items(reply.facts)) {
-    const found = quoted(text(detail), quote);
+    const span = locate(quote, text(detail));
+    const found = quoted(text(detail), span);
     if (!found || VOICEMAIL.test(found) || (found !== text(detail) && asSent.includes(withoutOpener(found)) && !newWords(found, wanted || asSent).length) || facts.some((f) => f.detail.toLowerCase() === found.toLowerCase())) continue;
     const title = text(label, 40);
     const plain = allowed(title) && newWords(title, open).every((w) => LABEL.has(w));
     const fact = { label: plain ? title : "Detail", detail: found };
     facts.push(fact);
     // A label that says something of its own, like "Allergies", has to stay.
-    if (plain && /^(number of|party|day|date|time|people|guests|size|quantity|item|request|reason|booking|reservation|order|location|when|where)\b/i.test(title)) quotes.set(fact, quote);
+    if (plain && /^(number of|party|day|date|time|people|guests|size|quantity|item|request|reason|booking|reservation|order|location|when|where)\b/i.test(title)) quotes.set(fact, read(source.open, span!));
   }
-  const mayAgree = has("may_agree") ? brief.may_agree : add([], limit(reply.may_agree, (s) => ALLOWS.test(s) && !NOT_ALLOWED.test(s)));
   const result: Brief = {
     who: brief.who || (isObject(reply.who) ? called(text(reply.who.text), reply.who.quote) : ""),
     goal: asSent,
     done: brief.done || (grounded(text(reply.done), OUTCOME) ? text(reply.done) : ""),
     facts,
-    questions: add(brief.questions, items(reply.questions).flatMap(({ text: words, quote }) => (find(source.open, quote).length && grounded(text(words)) ? [text(words)] : []))),
+    questions: add(brief.questions, items(reply.questions).flatMap(({ text: words, quote }) => (locate(quote, text(words)) && grounded(text(words)) ? [text(words)] : []))),
     unknowns: add(brief.unknowns, (Array.isArray(reply.unknowns) ? reply.unknowns : []).slice(0, 8).map((u) => text(u, 80)).filter((u) => allowed(u) && !alreadyAnswered(u, open, source.name) && (UNKNOWN.test(u) || u.split(" ").length <= 5) && !facts.some((f) => f.label.toLowerCase() === u.toLowerCase()))),
-    may_agree: mayAgree,
+    // Never from the model, which can't give a permission.
+    may_agree: brief.may_agree,
     must_refuse: add(brief.must_refuse, limit(reply.must_refuse, (s) => REFUSES.test(s))),
     private: add(brief.private, source.secret.map((span) => read(source.all, span)).filter((s) => !aboutTheCaller(s))),
     check_when: add(brief.check_when, limit(reply.check_when, (s) => ASKS_FIRST.test(s))),
   };
-  const withGoal = (goal: string): Brief => ({ ...result, goal, facts: facts.filter((f) => !quotes.has(f) || !inGoal(quotes.get(f), f.detail, goal)) });
+  const withGoal = (goal: string): Brief => ({ ...result, goal, facts: facts.filter((f) => !quotes.has(f) || !inGoal(quotes.get(f)!, f.detail, goal)) });
   // A "not" has to stand word for word somewhere else before the goal may go without it.
-  const limits = [...result.must_refuse, ...result.may_agree, ...result.check_when].join(" | ");
-  const keepsEveryNot = NEGATIVE.test(wanted) || clauses([asSent]).every((span) => !NEGATIVE.test(read([asSent], span)) || limits.includes(read([asSent], span)));
+  const stated = facts.map((f) => f.detail).join(" | ");
+  const keepsEveryNot = NEGATIVE.test(wanted) || clauses([asSent]).every((span) => !NEGATIVE.test(read([asSent], span)) || stated.includes(read([asSent], span)));
   if (!SCRIPTED.test(wanted) && grounded(wanted) && keepsEveryNot && CANCEL.test(wanted) === CANCEL.test(asSent) && (!NEGATIVE.test(wanted) || NEGATIVE.test(asSent))) {
     const reworded = withGoal(wanted);
     // A shorter goal may leave a detail to another field, but never lose it.
@@ -189,13 +193,18 @@ export function checkReply(reply: Item, sent: SentBrief, parsed: ParsedBrief, na
   return keepSafe(withGoal(asSent));
 }
 
-// The parts of the input whose numbers, or most of whose words, didn't make it into the brief.
+const sharedText = (brief: Brief) => [brief.who, brief.goal, brief.done, ...brief.facts.map((f) => `${f.label} ${f.detail}`), ...brief.questions].join(" | ");
+
+// The parts of the input whose names, numbers or most of whose words didn't make it into what the caller may share.
 function missing(brief: Brief, segments: string[]): string[] {
-  const written = [brief.who, brief.goal, brief.done, ...brief.facts.map((f) => `${f.label} ${f.detail}`), ...brief.questions, ...brief.may_agree, ...brief.must_refuse, ...brief.check_when].join(" | ");
+  const written = sharedText(brief);
   const tokens = exactTokens(written);
+  const kept = new Set(wordsOf(written));
+  const lostNames = names(segments).filter((name) => !kept.has(name));
   return clauses(segments)
     .map((span) => read(segments, span))
     .filter((clause) => {
+      if (lostNames.some((name) => wordsOf(clause).includes(name))) return true;
       if (VOICEMAIL.test(clause) || !/[\p{L}\p{N}]/u.test(clause)) return false;
       const words = content(clause);
       return [...exactTokens(clause)].some((t) => !tokens.has(t)) || (words.length > 1 && newWords(clause, written).length > words.length / 2);

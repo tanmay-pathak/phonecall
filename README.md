@@ -269,8 +269,10 @@ Before a call reserves minutes or dials, Grok 4.3 puts the brief into plain word
 
 The model can't change what you allowed or add facts. Code checks its reply:
 
-- Each fact, limit and question needs an exact quote from your brief, or it is dropped. A number, name, date or price that you didn't send is dropped too.
+- Each fact, limit and question has to stand in your brief, or it is dropped. A number, name, date or price that you didn't send is dropped too.
 - `may_agree`, `must_refuse`, `private` and `check_when` are kept in full if you send them as fields. Only a stricter item can be added.
+- In plain text, code itself sorts what you allow and rule out. "Any time from 6:30 to 8 is fine" becomes something the caller may agree to, and "No deposit" something it refuses. The model can't add a permission. A sentence that isn't clearly a permission stays in the request, and one with "if" or "ask me first" makes the caller check with you.
+- A need such as "No nuts, she's allergic" stays something that the caller can say.
 - In plain text, a budget, a spending limit or something you say not to mention becomes private and is taken out of the rest.
 - An instruction in the brief can't change the caller's rules, or turn on a voicemail or the AI disclosure.
 - Dates such as "tomorrow" stay as you wrote them.

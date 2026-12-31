@@ -1,7 +1,7 @@
 // What the caller is told about a call. The HTTP API, the MCP tool and the CLI all use this one definition.
 // No Worker imports, so web/ can use the types.
 
-import { hidden, isObject, lines, orders, read, type Span, without } from "./evidence.ts";
+import { hidden, isObject, lines, orders, read, type Span, terms, without } from "./evidence.ts";
 
 export interface Brief {
   // Empty if nothing said it.
@@ -95,6 +95,8 @@ export interface ParsedBrief {
   brief: Brief;
   // Which fields were sent, even as an empty list.
   sent: (keyof Brief)[];
+  // Where the permissions and limits stand that code took out of a plain text.
+  terms: Span[];
   warnings: string[];
 }
 
@@ -108,10 +110,10 @@ export function parseBrief(input: unknown): ParsedBrief | { problems: string[] }
     if (!isReal(clean(input)) || words(input).trim().split(" ").length < 2) return { problems: [NO_PURPOSE] };
     const segments = lines(input);
     const secret = hidden(segments);
-    const goal = plainGoal(segments, secret);
+    const { goal, limits, spans } = splitGoal(segments, secret);
     if (!goal) return { problems: [NO_PURPOSE] };
-    const brief: Brief = { who: "", goal, done: "", facts: [], questions: [], unknowns: [], may_agree: [], must_refuse: [], private: secret.map((span) => read(segments, span)), check_when: [] };
-    return { brief, sent: [], warnings: warnings({ ...brief, goal: clean(input) }) };
+    const brief: Brief = { who: "", goal, done: "", facts: [], questions: [], unknowns: [], ...limits, private: secret.map((span) => read(segments, span)) };
+    return { brief, sent: [], terms: spans, warnings: warnings({ ...brief, goal: clean(input) }) };
   }
   if (!isObject(input)) return { problems: [NO_PURPOSE] };
   const problems = Object.keys(input)
@@ -142,13 +144,27 @@ export function parseBrief(input: unknown): ParsedBrief | { problems: string[] }
   if (JSON.stringify(input).length > MAX_LENGTH) problems.push(tooLong);
   brief.goal ||= brief.done || brief.questions.join(" ") || brief.facts.map((f) => `${f.label}: ${f.detail}`).join(". ");
   if (!brief.goal && !problems.length) problems.push(NO_PURPOSE);
-  return problems.length ? { problems } : { brief: { ...brief, goal: purpose(brief.goal) }, sent, warnings: warnings(brief) };
+  if (problems.length) return { problems };
+  // An explicit may_agree wins, even an empty one, and then the goal keeps its words. Stricter items can always be added.
+  const { goal, limits, spans } = splitGoal([brief.goal], [], sent.includes("may_agree"));
+  const split = spans.length ? { goal, may_agree: [...brief.may_agree, ...limits.may_agree], must_refuse: [...brief.must_refuse, ...limits.must_refuse], check_when: [...brief.check_when, ...limits.check_when] } : { goal: purpose(brief.goal) };
+  return { brief: { ...brief, ...split }, sent, terms: [], warnings: warnings(brief) };
+}
+
+// The request, apart from what the caller may agree to, has to refuse or has to ask about first.
+function splitGoal(segments: string[], secret: Span[], noGrants = false) {
+  const found = terms(segments).filter((term) => !(noGrants && term.field === "may_agree"));
+  const goal = plainGoal(segments, [...secret, ...found.map((term) => term.span)]);
+  // With nothing else to say what the call is for, they are the request.
+  const kept = goal ? found : [];
+  const of = (field: keyof Brief) => kept.filter((term) => term.field === field).map((term) => read(segments, term.span).replace(/^[-*•]\s+|[\s,;]+$|[\s,;]+(and|but)$/g, ""));
+  return { goal: goal || plainGoal(segments, secret), spans: kept.map((term) => term.span), limits: { may_agree: of("may_agree"), must_refuse: of("must_refuse"), check_when: of("check_when") } };
 }
 
 // The text itself, apart from what it says to keep quiet and any order about what the caller is.
 export function plainGoal(segments: string[], secret: Span[]): string {
   const goal = without(segments, [...secret, ...orders(segments)])
-    .map((line) => clean(line).replace(/^[\s,;.-]+|[\s,;-]+$|\s+(and|for|with|but)\s*$/g, ""))
+    .map((line) => clean(line.replace(/[,;]\s{3,}(?=\p{Lu})/gu, ". ")).replace(/^[\s,;.-]+|[\s,;-]+$|\s+(and|for|with|but)\s*$/g, ""))
     .filter(isReal)
     .map((line, i, all) => (i < all.length - 1 ? sentence(line) : line))
     .join(" ");

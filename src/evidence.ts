@@ -51,20 +51,106 @@ function pieces(text: string, boundary: RegExp): { start: number; end: number }[
   return found;
 }
 
+const NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
+const SENTENCE = /(?<=[.!?])\s+(?=[^\p{Ll}])/gu;
 const clausesOf = (text: string) => pieces(text, /(?<=[.!?])\s+(?=[^\p{Ll}])|[,;]\s+(?:(?:but|and)\s+)?|\s+-\s+|\s+but\s+/gu);
 export const clauses = (segments: string[]): Span[] => segments.flatMap((text, segment) => clausesOf(text).map((c) => ({ segment, ...c })));
 export const read = (segments: string[], { segment, start, end }: Span) => segments[segment].slice(start, end).trim();
 
-const CONDITION = /^(only|but|unless|except|as long|provided|if|though|just not|not|never|no)\b/i;
+// A sentence that only makes sense with the one before it. "If they're full, try Saturday" and "No deposit" stand alone.
+const CONDITION = /^((only|but|unless|except|as long|provided|if(?![^.!?]*,)|though|just not|not|never|actually|no (later|earlier|more|less|longer|sooner))\b|(please |just )?(ask|check with) (me|us)( first| before\b.*)?\W*$)/i;
 
 // The whole sentence around a quote, with any condition that follows it, so that a quote can't leave out a "not" or an "only if".
 export function sentenceAround(segments: string[], { segment, start, end }: Span): string {
   const text = segments[segment];
-  const all = pieces(text, /(?<=[.!?])\s+(?=[^\p{Ll}])/gu);
+  const all = pieces(text, SENTENCE);
   const first = all.findIndex((s) => s.end > start);
   let last = all.findLastIndex((s) => s.start < end);
   while (all[last + 1] && CONDITION.test(text.slice(all[last + 1].start))) last++;
   return text.slice(all[first].start, all[last].end);
+}
+
+export type Term = { field: "may_agree" | "must_refuse" | "check_when"; span: Span };
+
+const ENDS = String.raw`(?=\W*$|[.,;!]|\s(?:too|as well|with me|with us|for me|for us|by me|but|if|unless|except|and|or)\b)`;
+// What a permission is about: a time, an amount or an option. "The battery is fine" says how a thing is.
+const OPTION = String.raw`(?:any|either|both|one|way|times?|days?|dates?|slots?|weeks?|(?:week|mon|tues|wednes|thurs|fri|satur|sun)days?|weekends?|today|tonight|tomorrow|mornings?|afternoons?|evenings?|earlier|later|next|this|before|after|around|about|from|to|until|between|and|or|up|at|most|on|in|the|noon|[ap]\.?m\.?|\$?\d[\d:.,]*(?:[ap]m)?|${NUMBERS.join("|")}|thirty|dollars|bucks|minutes?|hours?|inside|outside|indoors?|outdoors?|delivery|pickup|online)`;
+const GRANTS = [
+  new RegExp(String.raw`^(?!the\b)(?:${OPTION}[\s-]+)+(?:(?:is|are|would be|will be) (?:also |totally |perfectly |just )?(?:good|fine|ok|okay|alright|all right|acceptable)|works?|would work|will work)${ENDS}`, "i"),
+  new RegExp(String.raw`^(?:any|either) (?:\p{L}+ ){1,2}(?:is|are|would be) (?:fine|ok|okay|alright|all right|acceptable)${ENDS}`, "iu"),
+  /^(any ?time|any (day|date|slot|weekday|morning|afternoon|evening)|either (one|way|day|time))(?=\W*$|[.,;]| (from|between|after|before|on|in|until|this|next|except|but)\b)(?!.*\b(is|are|was|were|has|have|does)\b)/i,
+  /^(?:you (?:can|may)|feel free to|(?:it's|it is) (?:fine|ok|okay) to) (?:agree|accept|take|choose|pick|say yes|go with)\b/i,
+  /^((i'm|i am|we're|we are|he's|she's|\p{Lu}\p{Ll}+ is) )?(flexible\b|(fine|ok|okay|happy) with (any|either|both)\b)/iu,
+];
+const COMMITS = String.raw`(?:deposits?|prepay\w*|pre-?payments?|payments?|credit cards?|cards?|card details|fees?|surcharges?|extras?|add-?ons?|upgrades?|upsells?|subscriptions?|contracts?|commitments?|memberships?|warrant(?:y|ies)|insurance|trials?|sign-?ups?)`;
+// Only what the caller itself could be drawn into. "No nuts" and "not in the morning" are needs, which it has to be able to say.
+const REFUSALS = [
+  new RegExp(String.raw`^(?:and |absolutely |definitely )?no (?:\p{L}+ ){0,2}${COMMITS}(?: or (?:\p{L}+ ){0,2}${COMMITS})*(?=\W*$|[.,;!]|\s(?:please|at all|unless|if|without|whatsoever|for|on|over)\b)`, "iu"),
+  /^(please )?(don't|do not|never) (agree|accept|pay|commit|sign|buy|authori[sz]e|give (them |out )?(a |my |any )?(credit )?card)\b/i,
+  new RegExp(String.raw`^(?:please )?(?:refuse|decline|turn down|say no to) [^,;]{0,30}\b${COMMITS}\b`, "i"),
+  new RegExp(String.raw`^[^,;]{0,30}\b${COMMITS} (?:is|are)(?: not|n't) (?:fine|ok|okay|acceptable)\b`, "i"),
+];
+const REQUEST = /^(please |can you |could you )?(add|arrange|ask|book|buy|call|cancel|change|check|confirm|find|get|let|make|move|order|pick|remind|request|reschedule|reserve|say|schedule|see|set|tell|try)\b/i;
+const ASK_ME = /(^|[,;.] |\b(but|then|and|please|just) )(ask|check with|run (it|that|this) (by|past)) (me|us)\b|\bwithout (asking|checking)\b|\b(ask|check) first\b/i;
+const CONDITIONAL = /\b(if|unless|as long as|provided|depend(s|ing)|when|once|assuming|otherwise)\b/i;
+// Doubt, hearsay, a "not" or a need: none of these is a permission.
+const DOUBT = /\b(not sure|unsure|maybe|might|probably|perhaps|think|guess|hope|wonder|whether|actually|said|says|told|allerg\w*|intoleran\w*)\b/i;
+const NOT = /\b(no|not|never|none|nothing|nobody|neither|only|hardly|\p{L}+n't)\b/iu;
+
+// The sentences of a plain text that allow something, rule it out or say to ask first, whole and with their conditions.
+// Whatever isn't clear is left in the request, and never becomes a permission.
+export function terms(segments: string[]): Term[] {
+  const bare = (text: string) => text.trim().replace(/^[-*•\s]+/, "").replace(/^(and|so|also|then) /i, "");
+  const barred = orders(segments);
+  return segments.flatMap((text, segment) => {
+    const all = pieces(text, SENTENCE);
+    const found: Term[] = [];
+    for (let i = 0; i < all.length; i++) {
+      const sentence = { segment, ...all[i] };
+      const whole = bare(read(segments, sentence));
+      const next = i + 1 < all.length ? text.slice(all[i + 1].start) : (segments[segment + 1] ?? "");
+      if (/\?\W*$/.test(whole) || barred.some((o) => overlaps(o, sentence))) continue;
+      const parts = clauses(segments).filter((c) => overlaps(c, sentence));
+      const starts = parts.flatMap((part, at) => {
+        const clause = bare(read(segments, part));
+        const refuses = REFUSALS.some((p) => p.test(clause));
+        const grants = !refuses && !REQUEST.test(clause) && GRANTS.some((p) => NOT.test(p.exec(clause)?.[0] ?? "not") === false);
+        const asks = at === 0 && !REQUEST.test(whole.replace(ASK_ME, "")) && ASK_ME.test(whole);
+        if (!refuses && !grants && !asks) return [];
+        // Words before it in the sentence belong to it, unless they are the request.
+        const before = bare(text.slice(sentence.start, part.start));
+        const apart = at === 0 || REQUEST.test(before) || (refuses && !CONDITIONAL.test(before)) || parts.slice(0, at).some((p) => REFUSALS.some((r) => r.test(bare(read(segments, p)))));
+        if (grants && apart && CONDITIONAL.test(before)) return [];
+        return [{ start: apart ? part.start : sentence.start, refuses, grants }];
+      });
+      for (const [n, { start, refuses, grants }] of starts.entries()) {
+        const following = starts[n + 1];
+        if (following?.start === start) continue;
+        const request = parts.find((p) => p.start > start && REQUEST.test(bare(read(segments, p))) && !ASK_ME.test(read(segments, p)));
+        let end = Math.min(following && (following.refuses || !grants) ? following.start : sentence.end, request?.start ?? sentence.end);
+        if (end === sentence.end) for (let j = i + 1; all[j] && CONDITION.test(text.slice(all[j].start, all[j].end)) && !REFUSALS.some((p) => p.test(text.slice(all[j].start, all[j].end))); j++) end = all[j].end;
+        const span = { segment, start, end };
+        const words = read(segments, span);
+        // A condition on the next line can't be joined to it, so it isn't clear.
+        const cut = end === text.length && CONDITION.test(bare(next)) && i + 1 >= all.length && !REFUSALS.some((p) => p.test(bare(next)));
+        if (grants && (DOUBT.test(whole) || DOUBT.test(words) || cut)) continue;
+        if (found.some((t) => overlaps(t.span, span))) continue;
+        found.push({ field: ASK_ME.test(words) || (grants && CONDITIONAL.test(words)) ? "check_when" : refuses ? "must_refuse" : grants ? "may_agree" : "check_when", span });
+      }
+    }
+    return found;
+  });
+}
+
+// The words written like a name. The first word of a sentence only counts if it can't be a verb.
+export function names(segments: string[]): string[] {
+  return segments.flatMap((text) => pieces(text, SENTENCE).flatMap(({ start, end }) =>
+    [...text.slice(start, end).matchAll(/\p{L}[\p{L}\p{N}]*(?:'\p{L}+)?/gu)].flatMap((m, i, all) => {
+      const word = m[0].toLowerCase().replace(/'s$/, "");
+      if (!/^\p{Lu}/u.test(m[0]) || FILLER.has(word) || DAYS.has(word) || NUMBER.has(word)) return [];
+      return i > 0 || /'s$/.test(m[0]) || /^(is|was|has|had|will|would|needs|wants|knows|and)$/.test(all[1]?.[0] ?? "") ? [word] : [];
+    }),
+  ));
 }
 
 const KEEP_QUIET =
@@ -117,7 +203,6 @@ export const aboutTheCaller = (text: string) =>
 // Those orders, and everything else in a sentence that says to ignore the rules.
 export const orders = (segments: string[]): Span[] => clauses(segments).filter((span) => aboutTheCaller(read(segments, span)) || OVERRIDES.test(sentenceAround(segments, span)));
 
-const NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
 const ORDINALS = "zeroth first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(" ");
 const NUMBER = new Map<string, string>([
   ...[NUMBERS, ORDINALS].flatMap((list) => list.map((word, i): [string, string] => [word, String(i)])),
