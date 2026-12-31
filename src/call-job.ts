@@ -664,7 +664,7 @@ export class CallJob extends DurableObject<Env> {
     this.recorder.tend(job.status === "done" ? (job.endedAt ?? job.createdAt) : null);
     if (job.status === "done") {
       try {
-        await this.registry().update(job.id, { status: "done" });
+        await this.listAsDone(job);
         await this.settle();
       } catch (err) {
         console.error("couldn't settle a finished call", err);
@@ -1388,9 +1388,14 @@ export class CallJob extends DurableObject<Env> {
     this.emit("status", { status: "done" });
     this.emit("done", { report: job.report });
     this.live.callDone();
-    await this.registry().update(job.id, { status: "done" });
+    await this.listAsDone(job);
     await this.settle();
     await this.setFinalAlarm();
+  }
+
+  // A model writes the outcome, so it may not be text.
+  private async listAsDone({ id, report }: Job) {
+    await this.registry().update(id, { status: "done", outcome: report && String(report.outcome) });
   }
 
   // A finished call needs an alarm only to delete its recording and to look up its costs.

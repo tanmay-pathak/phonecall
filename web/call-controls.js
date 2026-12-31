@@ -34,7 +34,7 @@ export function listenControl({ state, player }) {
   }
 
   function update() {
-    const view = listening(state.audio, player.state, !!state.call && state.call.recording.state !== "off");
+    const view = listening(state.audio, player.state);
     el.dataset.state = view.state;
     setText(title, view.title);
     setText(detail, view.detail);
@@ -243,15 +243,15 @@ export function reportSection({ state }) {
         h("h2", {}, outcomeText(report.outcome)),
         h("p", { className: "report-summary" }, plain(report.summary)),
         typeof report.message_left === "boolean" ? h("p", {}, report.message_left ? "A message was left." : "No message was left.") : null,
-        details.length ? h("dl", {}, ...details.flatMap(([k, v]) => [h("dt", {}, k.replaceAll("_", " ")), h("dd", {}, plain(v))])) : null,
-        list("Agreed on your behalf", report.commitments),
-        list("Left for you to do", report.follow_ups),
-        list("Not passed on, because the answer came too late", report.not_passed_on),
         Array.isArray(report.unsupported_facts) && report.unsupported_facts.length
           ? h("div", { className: "report-check" }, h("h3", {}, "Check this"), h("p", {}, "The caller may have said these without being told. This is a model's judgment, so check the transcript."), h("ul", {}, ...report.unsupported_facts.map((i) => h("li", {}, plain(i)))))
           : report.unsupported_facts === null
             ? h("p", { className: "report-check" }, "Check the transcript. The report couldn't check whether the caller made anything up.")
             : null,
+        list("Left for you to do", report.follow_ups),
+        list("Agreed on your behalf", report.commitments),
+        details.length ? h("dl", {}, ...details.flatMap(([k, v]) => [h("dt", {}, k.replaceAll("_", " ")), h("dd", {}, plain(v))])) : null,
+        list("Not passed on, because the answer came too late", report.not_passed_on),
       ].filter((n) => n !== null),
     );
   }

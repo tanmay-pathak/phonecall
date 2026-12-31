@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { money, sumText } from "../web/cost-section.js";
+import { money, roundedText, sumText } from "../web/cost-section.js";
 import { never, price, Response, startWorker, status, until } from "./fakes.mjs";
 
 const DAY = 24 * 60 * 60_000;
@@ -367,4 +367,7 @@ test("amounts keep enough digits, and say what they are", () => {
   assert.deepEqual(sumText({ micros: null, basis: null, missing: "waiting" }), { amount: "Waiting for Twilio", mark: "" });
   assert.deepEqual(sumText({ micros: null, basis: null, missing: "unavailable" }), { amount: "Unknown", mark: "" });
   assert.deepEqual(sumText({ micros: 5000, basis: "mixed", missing: "waiting" }), { amount: "$0.0050", mark: "partly estimated, waiting for Twilio" });
+  const rounded = (micros, basis, missing = null) => roundedText({ micros, basis, missing });
+  assert.deepEqual([rounded(163_400, "billed"), rounded(163_400, "mixed"), rounded(163_400, "estimated", "waiting"), rounded(163_400, "billed", "unavailable")], ["$0.16", "about $0.16", "about $0.16 so far", "$0.16, part unknown"]);
+  assert.deepEqual([rounded(12, "billed"), rounded(0, "billed"), rounded(null, null, "waiting")], ["under $0.01", "$0.00", "Waiting for Twilio"]);
 });

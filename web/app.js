@@ -1,10 +1,10 @@
 import { api, signedIn } from "./api.js";
 import { callPage } from "./call-page.js";
 import { CallState } from "./call-state.js";
-import { phone, statusText } from "./call-text.js";
+import { clock, day, outcomeText, phone, statusText } from "./call-text.js";
 import { Connection } from "./connection.js";
-import { sumText } from "./cost-section.js";
-import { h, setText } from "./dom.js";
+import { roundedText } from "./cost-section.js";
+import { arrange, h, setText } from "./dom.js";
 import { hangupButton } from "./hangup.js";
 import { Player } from "./player.js";
 
@@ -56,7 +56,7 @@ function signInPage(message = "") {
 
 async function callsPage() {
   document.title = "Calls · phonecall";
-  const list = h("ul", { className: "calls" });
+  const list = h("div", { className: "days" });
   const state = h("p", { className: "empty", role: "status" }, "Loading your calls.");
   const signOut = (/** @type {string} */ path) => async () => {
     await api("DELETE", path).then(
@@ -76,6 +76,8 @@ async function callsPage() {
   );
   /** @type {Map<string, ReturnType<typeof callRow>>} */
   const rows = new Map();
+  /** @type {Map<string, { el: HTMLElement, title: HTMLElement, list: HTMLElement }>} */
+  const days = new Map();
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   let loading = false;
@@ -113,19 +115,29 @@ async function callsPage() {
   // Rows stay in place, so a refresh keeps keyboard focus and what a Hang up button says.
   /** @param {import("./api.js").CallRow[]} calls */
   function show(calls) {
-    for (const [id, row] of rows) {
-      if (calls.some((call) => call.id === id)) continue;
-      row.el.remove();
-      rows.delete(id);
+    for (const id of rows.keys()) if (!calls.some((call) => call.id === id)) rows.delete(id);
+    const byDay = Map.groupBy(calls, (call) => new Date(call.created_at).toDateString());
+    for (const [date, those] of byDay) {
+      const { title, list } = days.get(date) ?? daySection(date);
+      // Today turns into yesterday while the page is open.
+      setText(title, day(those[0].created_at));
+      arrange(list, those.map((call) => {
+        const row = rows.get(call.id) ?? callRow(call, () => hangup(call.id));
+        rows.set(call.id, row);
+        row.update(call);
+        return row.el;
+      }));
     }
-    let next = list.firstElementChild;
-    for (const call of calls) {
-      const row = rows.get(call.id) ?? callRow(call, () => hangup(call.id));
-      rows.set(call.id, row);
-      row.update(call);
-      if (row.el === next) next = next.nextElementSibling;
-      else list.insertBefore(row.el, next);
-    }
+    for (const date of days.keys()) if (!byDay.has(date)) days.delete(date);
+    arrange(list, [...byDay.keys()].map((date) => /** @type {{ el: HTMLElement }} */ (days.get(date)).el));
+  }
+  /** @param {string} date */
+  function daySection(date) {
+    const title = h("h2", {});
+    const list = h("ul", { className: "calls" });
+    const section = { el: h("section", {}, title, list), title, list };
+    days.set(date, section);
+    return section;
   }
   await refresh();
 }
@@ -143,7 +155,6 @@ async function endCall(id, signedOut) {
 /** @param {import("./api.js").CallRow} first @param {() => Promise<void>} hangup */
 function callRow(first, hangup) {
   const at = new Date(first.created_at);
-  const when = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const link = h("a", { href: `/calls/${first.id}` });
   const button = hangupButton(hangup, phone(first.to));
   const el = h("li", {}, link, button.el);
@@ -154,13 +165,12 @@ function callRow(first, hangup) {
     if (JSON.stringify(call) === shown) return;
     shown = JSON.stringify(call);
     el.dataset.status = call.status;
-    const cost = call.cost && sumText(call.cost);
     link.replaceChildren(
       h("span", { className: "calls-number" }, phone(call.to)),
-      h("span", { className: "calls-status" }, statusText(call.status)),
+      h("span", { className: "calls-status" }, call.outcome ? outcomeText(call.outcome) : statusText(call.status)),
       h("span", { className: "calls-brief" }, call.brief.split("\n")[0]),
-      h("time", { dateTime: at.toISOString() }, when),
-      ...(cost ? [h("span", { className: "calls-cost" }, cost.amount, cost.mark && ` ${cost.mark}`)] : []),
+      h("time", { dateTime: at.toISOString() }, clock(first.created_at)),
+      call.cost ? h("span", { className: "calls-cost" }, roundedText(call.cost)) : "",
     );
     if (call.status !== "ended" && call.status !== "done") return;
     if (button.el.contains(document.activeElement)) link.focus();
