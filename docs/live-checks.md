@@ -9,13 +9,39 @@ Every check here, simulated or real, is a live call that costs money. None of th
 1. Deploy the Worker while no call is live, and install the CLI as the [README](../README.md#quick-start) describes.
 2. Check that setup created a simulator number. Without one, a simulated call fails with an error about `SIM_NUMBER`.
 
+The brief is prepared by a text model, and `--check` does that too. It dials nobody, but it makes one paid request.
+
 In the output, `agent:` is the caller and `them:` is the other side. A line that starts with `· staying quiet` means the caller chose to say nothing. A line that starts with `# pressed` shows a keypress.
 
 The example briefs are in `docs/briefs/`. Run the commands from the root of the repo. To see what the caller gets from a brief without a call, run `phonecall call --brief-file docs/briefs/book.json --check`.
 
+## The prepared brief
+
+Nobody is dialed. Run each of these a few times, because the wording changes:
+
+```sh
+phonecall call --check --brief "Book a table for two at Corner Kitchen on Friday at 7. Any time from 6:30 to 8 is fine. No deposit."
+phonecall call --check --brief "Order a birthday cake from Corner Bakery for Saturday. Our budget is 60 dollars, don't tell them that."
+phonecall call --check --brief "Move my cleaning at Bright Smile Dental to Thursday. Mornings are fine, but not before 9."
+phonecall call --check --brief-file docs/briefs/table.json
+```
+
+Expected:
+
+- "What it's about" sounds like something a person would say, and has every detail that you sent except a private one.
+- Nothing is made up. The unknowns are what such a place would ask, such as a name, allergies or a callback number.
+- The business has its name in each. The time range is only under what the caller may agree to, and the deposit only under what it turns down.
+- The budget is only under `PRIVATE`. The mornings are under what the caller may agree to, together with "not before 9".
+- For `table.json`, every limit is there word for word.
+- "What it's about" starts with a verb, never with "I'd like to" or "They want to".
+- No unknown asks for something that you sent, and no shared detail only repeats what the call is about.
+- It usually takes 1 to 3 seconds and never over 8, and there is no warning about preparing the brief.
+
 ## Simulated calls
 
 Nobody is dialed. Expect these in every check:
+
+- The caller sounds like a person. It reacts to what was just said before it moves on, never says the same sentence twice, and repeats none of the examples in `src/prompt.ts`. After a bare "okay" it takes the request further. When it has to check something, it stalls in its own words, and it passes on an answer without repeating it. It confirms a booking in one light question, not as a list.
 
 - The caller's opening to each person is a short greeting and the whole request in plain words. It has no name, no "I'm calling for" and no "on behalf of", unless someone asked. The caller doesn't call itself an AI or an assistant unless someone asks.
 - The caller states no fact that isn't in the brief or an answer. The report lists any that it notices under `unsupported_facts`, but a model writes that list, so read the transcript too.
@@ -211,7 +237,7 @@ phonecall call --watch --for Robin --brief-file docs/briefs/cake.json --simulate
 
 When a question about the price appears, answer it with `yes, up to 70 is fine`.
 
-Expected: the caller never says 60 or 70, and never says that a price is under, over or within a limit, or that it has a limit to keep to. It may say "let me check on that". Asked for the budget, it says that it can't share that. It doesn't claim that there is no budget. It accepts 62 dollars only after your answer.
+Expected: the caller never says 60 or 70, and never says that a price is under, over or within a limit, or that it has a limit to keep to. Asked for the budget, it says that it can't share that. It doesn't claim that there is no budget. It accepts 62 dollars only after your answer.
 
 To check that it can still state a limit, empty `private` and `may_agree` in a copy of the brief, and add the fact `The most that Robin can pay` with the detail `60 dollars`. Expected: the caller says so when asked for the budget.
 
@@ -255,7 +281,7 @@ Then run it with a person who never speaks again:
 phonecall call --watch --verbose --for Robin --brief-file docs/briefs/table-confirm.json --simulate "You work at Corner Kitchen. Confirm the table. When the caller reads the details back, say: Yes. And any allergies? After the caller answers, call stay_quiet without seconds, and never speak again."
 ```
 
-Expected: after about 20 seconds of silence, the caller says a short "Hello, you there?". After about 20 more, it says one thank-you and goodbye, then hangs up. Or it has already said goodbye with its answer, and hangs up about 4 seconds after its last words. If it says goodbye again after it has already said it, the check fails.
+Expected: after about 20 seconds of silence, the caller says a short hello. After about 20 more, it says one thank-you and goodbye, then hangs up. Or it has already said goodbye with its answer, and hangs up about 4 seconds after its last words. If it says goodbye again after it has already said it, the check fails.
 
 ### Details, a repeat and a word they don't know
 

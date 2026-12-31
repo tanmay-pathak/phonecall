@@ -205,15 +205,15 @@ test("a call that nobody answered has no second leg and no voice session", async
   await c.twilio("no-answer", { CallDuration: "0" });
   await c.done();
   const costs = await settled(c);
-  assert.deepEqual(costs.lines.map((l) => [l.label, l.state, l.micros]), [["Phone call", "billed", 1000]]);
-  assert.deepEqual([costs.xai.micros, costs.total.micros], [null, 1000]);
+  assert.deepEqual(costs.lines.map((l) => [l.label, l.state, l.micros]), [["Phone call", "billed", 1000], ["Preparing the brief", "billed", 0]]);
+  assert.deepEqual([costs.xai.micros, costs.total.micros], [0, 1000]);
 });
 
-test("a call that Twilio refused has no amounts and asks for none", async () => {
+test("a call that Twilio refused costs only what preparing its brief did, and asks for no price", async () => {
   const c = await w.call({ dial: status(400) });
   await c.done();
   const costs = await open(c);
-  assert.deepEqual([costs.lines, costs.total.micros, lookups(c)], [[], null, 0]);
+  assert.deepEqual([costs.lines.map((l) => l.label), costs.total.micros, lookups(c)], [["Preparing the brief"], 0, 0]);
 });
 
 test("a price in another currency isn't shown as dollars", async () => {

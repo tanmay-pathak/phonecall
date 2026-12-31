@@ -93,6 +93,8 @@ export interface CallView {
   to: string;
   // Text for a call from before briefs had fields.
   brief: Brief | string;
+  // The text of the brief as it was sent. Null for a call from before briefs were prepared.
+  original: string | null;
   agentName: string;
   principal: string;
   simulated: boolean;

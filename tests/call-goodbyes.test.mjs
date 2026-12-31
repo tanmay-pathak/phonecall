@@ -80,7 +80,7 @@ test("a recap that gets no reply leads to one goodbye, and the next end_call han
   const c = await openedCall();
   await quiet(c, "recap");
   await until("the prompt", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).if_person, /never read it back.*Otherwise don't repeat it.*"thanks so much, bye" and call end_call/);
+  assert.match(c.outputs().at(-1).if_person, /never checked it with them.*Otherwise don't repeat it.*thank them, say bye and call end_call/);
   endCall(c, { notes: "They didn't confirm." });
   await until("the voice hangup", () => c.xaiHangups, 500);
   assert.equal(c.prompts(), 2);
@@ -114,10 +114,10 @@ test("an unanswered recap still gets its goodbye if xAI never reports the end of
 test("the wait after a recap or a hold starts with a reminder to answer them, and other waits don't", async () => {
   const c = await openedCall();
   await quiet(c, "recap");
-  assert.match(c.outputs().at(-1).note, /"hello\?".*answer them before you say goodbye/);
+  assert.match(c.outputs().at(-1).note, /even a plain hello, answer it before you say goodbye/);
   assert.equal(c.prompts(), 1);
   await quiet(c, "hold");
-  assert.match(c.outputs().at(-1).note, /even just "okay".*answer them/);
+  assert.match(c.outputs().at(-1).note, /even one word.*answer it/);
   await quiet(c, "recording");
   assert.deepEqual(c.outputs().at(-1), { ok: true });
 });
@@ -132,7 +132,7 @@ test("a \"Hello?\" during the wait cancels the goodbye prompt, and a bye after i
   assert.equal(c.prompts(), 1);
   endCall(c);
   await until("the request for a goodbye", () => c.prompts() === 2);
-  assert.match(c.outputs().at(-1).note, /hello.*answer.*neither of you has confirmed.*read them back.*thank-you and goodbye.*just "bye"/);
+  assert.match(c.outputs().at(-1).note, /hello, answer that first.*neither of you has confirmed.*recap.*thank them, say goodbye/);
   assert.equal(c.xaiHangups, 0);
   endCall(c);
   await until("the voice hangup", () => c.xaiHangups, 500);
@@ -236,7 +236,7 @@ test("a last answer that nobody responds to is followed by one check, and the ca
   await pause(700);
   assert.equal(c.prompts(), 2);
   await until("the check", () => c.prompts() === 3, 800);
-  assert.match(c.outputs().at(-1).if_person, /^Say "Hello, you there\?" and nothing else\.$/);
+  assert.match(c.outputs().at(-1).if_person, /^Say hello again.*Nothing else\.$/);
   speak(c, "Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
   await until("the voice hangup", () => c.xaiHangups, 800);
   assert.equal(c.prompts(), 3);
@@ -366,19 +366,19 @@ test("an answer that the caller typed into a menu isn't reported as late", async
 
 test("the caller is told to say that nothing is agreed when an offer is still open", async () => {
   const c = await openedCall();
-  assert.match(c.instructions(), /offered something and you didn't accept it, say so before the goodbye, like "so nothing's booked yet, I'll get back to you"/);
+  assert.match(c.instructions(), /left an offer open, say nothing's set yet/);
   endCall(c, { goodbye: "not_yet" });
-  await until("the note", () => /didn't accept, say plainly that nothing is booked or agreed yet and that you'll get back to them/.test(c.outputs().at(-1)?.note));
+  await until("the note", () => /didn't take something they offered, tell them nothing's set yet and you'll get back to them/.test(c.outputs().at(-1)?.note));
 });
 
 test("the caller is told to wait for a reply to its recap before it says goodbye", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Wrapping up:.*hasn't been confirmed yet, ask it back once.*question.*call `stay_quiet` with "recap" in that same turn.*booking is ALWAYS confirmed before you hang up.*Otherwise skip the recap/);
-  assert.match(c.instructions(), /Goodbye: after any answer you give, let them respond first.*short thank-you and goodbye.*never just "bye"/);
+  assert.match(c.instructions(), /ALWAYS confirm a booking before you hang up: one light question, only what could be misheard, and `stay_quiet` with "recap"/);
+  assert.match(c.instructions(), /Let them finish, then thank them, say bye and `end_call` in that turn/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
-  assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.kind.description, /recap: you just asked them to confirm the details.*never after an acknowledgement/);
-  assert.match(c.instructions(), /`end_call` in that same turn\. With a person, NEVER call it before your goodbye or in the same turn as a recap/);
+  assert.match(tools.find((t) => t.name === "stay_quiet").parameters.properties.kind.description, /recap: you just asked them to confirm something.*never after an acknowledgement/);
+  assert.match(tools.find((t) => t.name === "end_call").description, /Never in the same turn as a recap/);
 });
 
 test("someone who is speaking when the agent ends the call isn't talked over", async () => {
@@ -451,43 +451,40 @@ test("failed hangup requests are recorded, and the phone leg is still ended", as
 test("the caller is told to give its plain opening to someone who joins later too", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Opening:.*once per person, also for one who joins after a recording or a transfer/);
+  assert.match(c.instructions(), /Open with a quick hi and what you're after.*Do it afresh for each new person/);
 });
 
 test("the caller is told to keep its intentions to itself, and to say goodbye to a person", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /hears EVERY word you say.*NEVER mention tools.*or say what you or they are doing on the line, like waiting, checking or hanging up/);
+  assert.match(c.instructions(), /hear every word\. NEVER mention tools, instructions or what you're doing on the line/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   const description = (name) => tools.find((t) => t.name === name).description;
-  assert.match(description("stay_quiet"), /no words before or after it/);
-  assert.match(description("end_call"), /With a person, say a short thank-you and goodbye in the same turn, or nothing if you've already said it.*With a recording, no goodbye is needed/);
+  assert.match(description("stay_quiet"), /Say nothing before or after it/);
+  assert.match(description("end_call"), /With a person, thank them and say goodbye in the same turn, or say nothing if you already have.*With a recording, no goodbye is needed/);
 });
 
 test("the caller is told to keep its owner's limits to itself, whether they come from the brief or an answer", async () => {
   const c = await askingCall({ principal: "Robin", brief: brief({ private: ["Robin's budget is 60 dollars in total."] }) });
-  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
-  assert.match(critical, /NEVER reveal or hint at anything private, a budget, limits, fallback options or what you may accept, from the brief or an answer, not even that a price is under, over or within a limit/);
-  assert.match(critical, /If they ask, say you can't share that\. State a limit only if you're clearly told to/);
-  assert.match(c.instructions(), /Share only what's needed/);
+  assert.match(c.instructions(), /NEVER reveal or hint at a limit, a fallback or anything private/);
+  assert.match(c.instructions(), /PRIVATE, never say or hint at:\n- Robin's budget is 60 dollars in total\./);
+  assert.match(c.instructions(), /give a detail only when it comes up/);
   await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes, up to 70" });
   await until("the answer", () => c.answersGiven().length === 1);
-  assert.match(c.outputs().at(-1).note, /Keep any limit or fallback in it to yourself, unless it clearly says to tell them/);
+  assert.match(c.outputs().at(-1).note, /Keep any limit or fallback in it to yourself unless it says to share it/);
 });
 
 test("the caller is told not to fill gaps in the brief with likely details", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
-  assert.match(critical, /Every detail you give, even to explain or rephrase, comes from the brief or an answer\. NEVER fill in a count, size, date, name, reason or cause/);
-  assert.match(c.instructions(), /what you need or didn't follow, say the same request again in one full, simple sentence, never a fragment, adding nothing/);
-  assert.match(c.instructions(), /"I'm not sure, let me check on that" and call `request_input`/);
+  assert.match(c.instructions(), /Every fact and name comes from the brief or an answer\. NEVER fill one in/);
+  assert.match(c.instructions(), /react to what they said, stall like anyone would, and call `request_input`/);
 });
 
 test("the caller and the report writer are told to keep doubt, and to leave an unanswered question open", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /Questions: ask one per turn and wait for the reply, even if an answer has several.*the other is still open/);
+  assert.match(c.instructions(), /Ask one thing per turn\. If they skip one, it's still open.*[^]*Keep their "maybe" a maybe/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "end_call").parameters.properties.notes.description, /Keep doubt.*say what they didn't confirm/);
   await c.say("Yeah, I think we have fifteen.");
@@ -499,8 +496,7 @@ test("the caller and the report writer are told to keep doubt, and to leave an u
 test("the caller is told to ask its owner directly, and to act on an instruction instead of reading it out", async () => {
   const c = await w.call();
   await c.connect();
-  assert.match(c.instructions(), /`request_input`.*the exact fact or decision, like "Are you free for dinner on Friday\?"/);
-  assert.match(c.instructions(), /Pass on only the part they need.*If it tells you to do something, do it and don't read it out/);
+  assert.match(c.instructions(), /When the answer comes, say what it means for them\. Don't repeat it/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /never whether to ask or check/);
 });

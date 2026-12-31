@@ -53,7 +53,7 @@ export default {
     if (root === "brief") {
       if (!a && req.method === "GET") return json(BRIEF_GUIDE);
       if (a !== "check" || b || req.method !== "POST") return new Response("not found", { status: 404 });
-      const result = checkRequest(env, await req.json<any>().catch(() => null));
+      const result = await checkRequest(env, await req.json<any>().catch(() => null));
       return "error" in result ? json({ error: result.error }, result.status) : json(result);
     }
 

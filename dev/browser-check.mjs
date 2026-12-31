@@ -3,6 +3,7 @@
 // It needs a browser once: npx playwright-core install chromium
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
+import { parseBrief, sentText } from "../src/brief.ts";
 import { brief, price, Response, TOKEN, until } from "../tests/fakes.mjs";
 import { ask, BRIEF, converse, finish, listenIn, QUESTION, speak, startCall, startPreview } from "./story.mjs";
 import { AGENT_HZ, sendTones, THEM_HZ } from "./tones.mjs";
@@ -693,7 +694,10 @@ async function checkBrief() {
       await button.focus();
       await page.keyboard.press("Enter");
       await dialog.waitFor();
-      assert.equal(await dialog.locator(".brief-all").textContent(), expected);
+      // The prepared brief comes first, and what was sent is below it.
+      const [ready, sent] = (await dialog.locator(".brief-all").textContent()).split("As it was sent");
+      assert.equal(ready, expected);
+      assert.match(sent, /^who: /);
       const text = dialog.getByRole("region");
       const left = () => text.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
       const hint = dialog.getByText("Scroll down for the rest.");
@@ -784,14 +788,19 @@ async function checkBrief() {
 
     // The same after the brief was out of sight while the window changed.
     const [parts] = swept;
-    const height = hard["every part, 1440px wide"][0];
+    const cutAt = hard["every part, 1440px wide"];
+    const height = cutAt[0];
+    // The tallest window that cuts no heading, which depends on how long the brief is.
+    let tall = 1100;
+    while (cutAt.includes(tall)) tall -= 20;
+    assert.ok(tall > height);
     const resize = (height) => page.setViewportSize({ width: 1440, height });
-    await resize(1100);
+    await resize(tall);
     await page.goto(`${w.url}calls/${parts.id}`);
     await converse(parts);
     await page.getByText("Okay, I've got Tuesday").waitFor();
     if (!(await details.evaluate((el) => el.open))) await details.locator("summary").click();
-    for (const [from, to] of [[1100, height], [height, 1100]]) {
+    for (const [from, to] of [[tall, height], [height, tall]]) {
       await resize(from);
       await checkEnd(page, from, "before closing");
       await details.locator("summary").click();
@@ -863,12 +872,13 @@ async function checkBriefParts() {
     const c = await startCall(w);
     await converse(c);
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-    const items = Object.values(BRIEF).flat().map((v) => (typeof v === "string" ? v : `${v.label}: ${v.detail}`));
+    const shown = parseBrief(BRIEF).brief;
+    const items = Object.values(shown).flat().map((v) => (typeof v === "string" ? v : `${v.label}: ${v.detail}`));
     for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
       await page.setViewportSize(viewport);
       await page.goto(w.url);
       const row = page.getByRole("listitem").filter({ hasText: "(415) 555-0123" });
-      assert.equal(await row.locator(".calls-brief").textContent(), BRIEF.goal);
+      assert.equal(await row.locator(".calls-brief").textContent(), shown.goal);
       assert.ok(!(await row.textContent()).includes(BRIEF.private[0]));
       await page.goto(`${w.url}calls/${c.id}`);
       await page.getByText("Okay, I've got Tuesday").waitFor();
@@ -877,12 +887,15 @@ async function checkBriefParts() {
       await page.getByRole("button", { name: "Read the whole brief" }).click();
       const dialog = page.getByRole("dialog", { name: "The brief" });
       for (const text of items) {
-        const line = dialog.getByText(text, { exact: true });
+        const line = dialog.locator("section:not(.brief-original), .brief-goal").getByText(text, { exact: true }).or(dialog.locator(".brief-goal").filter({ hasText: text })).first();
         await line.scrollIntoViewIfNeeded();
         assert.ok(await line.isVisible(), text);
       }
       const hidden = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Private, never said on the call" }) });
       assert.deepEqual(await hidden.getByRole("listitem").allTextContents(), BRIEF.private);
+      const sent = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "As it was sent" }) });
+      await sent.scrollIntoViewIfNeeded();
+      assert.equal(await sent.locator("p").textContent(), sentText(BRIEF));
       assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), "no sideways scrolling in the brief");
       assert.ok(await fits(), "no sideways scrolling");
       await page.keyboard.press("Escape");

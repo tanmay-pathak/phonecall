@@ -54,6 +54,9 @@ export function briefFile(content) {
   return path;
 }
 
+// What the text model answers when it prepares a brief. An empty one leaves the brief as it was sent.
+export const preparedAs = (reply, ticks = 0) => () => Response.json({ choices: [{ message: { content: JSON.stringify({ clear: true, ...reply }) } }], usage: { cost_in_usd_ticks: ticks } });
+
 // Fake answers, for the `fakes` argument of `call()`.
 export const never = () => new Promise(() => {});
 export const status = (code, body = {}) => () => Response.json(body, { status: code });
@@ -86,6 +89,8 @@ export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20,
 
   const calls = [];
   const unexpected = [];
+  // The preparation of every brief, which happens before there is a call. A test may replace the answer.
+  const preparing = { requests: [], answer: preparedAs({}) };
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       name: "phonecall",
@@ -99,7 +104,7 @@ export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20,
       },
       assets: { directory: assets, binding: "ASSETS", routerConfig: { invoke_user_worker_ahead_of_assets: true, has_user_worker: true }, assetConfig: { html_handling: "none" } },
       port,
-      outboundService: (req) => network(req, calls, unexpected),
+      outboundService: (req) => network(req, calls, unexpected, preparing),
     }),
   );
   const url = (await mf.ready).toString();
@@ -158,6 +163,7 @@ export async function startWorker({ assets = `${ROOT}web`, port = 0, speed = 20,
   return {
     url,
     unexpected,
+    preparing,
     api,
     call,
     expectCall,
@@ -340,7 +346,7 @@ class FakeCall {
   }
 }
 
-async function network(req, calls, unexpected) {
+async function network(req, calls, unexpected, preparing) {
   const url = new URL(req.url);
   const path = url.pathname;
   const answer = (c, name, fallback) => (c.fakes[name] ?? fallback)(c);
@@ -388,9 +394,13 @@ async function network(req, calls, unexpected) {
   if (url.hostname === "api.x.ai" && path === "/v1/chat/completions") {
     const request = await req.json();
     const { messages } = request;
-    const order = (c) => c.brief.facts.find((f) => f.label === "Test order")?.detail;
+    if (messages[0].role === "system") {
+      preparing.requests.push(request);
+      return preparing.answer(request, preparing.requests.length);
+    }
+    const order = (c) => c.brief.facts?.find((f) => f.label === "Test order")?.detail;
     const asks = (text) => text && messages[0].content.includes(text);
-    const c = calls.find((c) => asks(order(c))) ?? calls.findLast((c) => !order(c) && asks(c.brief.goal));
+    const c = calls.find((c) => asks(order(c))) ?? calls.findLast((c) => !order(c) && asks(c.brief.goal ?? c.brief));
     c.summaries++;
     c.summaryRequests.push(request);
     c.reportPrompt = messages[0].content;

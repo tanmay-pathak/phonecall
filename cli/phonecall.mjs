@@ -7,9 +7,10 @@ import { parseArgs } from "node:util";
 
 const HELP = `phonecall: have a voice agent make a phone call for you
 
+  phonecall call <+number> --brief "<what it's for>"     start a call from one plain sentence or more
   phonecall brief                                        print a blank brief, and what each field is for
   phonecall call <+number> --brief-file call.json        start a call, print its job id
-  phonecall call --brief-file call.json --check          check the brief and print what the caller will read. Never dials
+  phonecall call --brief "…" --check                     print the brief that the caller would read. Never dials
   phonecall watch <job>                                  wait for the next question or the end of the call
   phonecall reply <job> <question-id> "<answer>"         answer a question while the call is live
   phonecall report <job>                                 summary, questions and transcript (JSON)
@@ -18,8 +19,10 @@ const HELP = `phonecall: have a voice agent make a phone call for you
   phonecall hangup <job>                                 end a call now
 
 call options
-  --brief-file <path>      the brief, as JSON. Use - for stdin, or pipe the JSON in
-  --check                  only check the brief: nobody is dialed and nothing is spent
+  --brief <text>           what the call is for. One plain sentence is enough, and more detail is better
+  --brief-file <path>      the same from a file: plain text, or JSON with any of the fields that \`phonecall brief\`
+                           prints. Use - for stdin, or pipe it in
+  --check                  prepare the brief and print it: nobody is dialed. It costs one short text-model request
   --for <name>             the real name of the person the call is for. The caller opens with a plain request,
                            and says this name only if asked or needed (default: it checks with you if asked)
   --max-minutes <n>        hard limit on call length (default 10)
@@ -115,7 +118,7 @@ async function stdin() {
   return text;
 }
 
-const NEW_FORMAT = "The brief is a JSON file now. Run `phonecall brief > call.json`, fill it in, and pass --brief-file call.json";
+const HOW = 'Say what the call is for, like --brief "Book a table for two at Corner Kitchen on Friday at 7", or pass --brief-file call.json';
 
 // A terminal or /dev/null has no brief to read.
 function piped() {
@@ -128,9 +131,10 @@ function piped() {
 }
 
 async function readBrief() {
-  if (opt.brief !== undefined) fail(`--brief no longer takes text. ${NEW_FORMAT}`);
   const file = opt["brief-file"];
-  if (!file && !piped()) fail(`a brief is required. ${NEW_FORMAT}`);
+  if (opt.brief !== undefined && file) fail("use --brief or --brief-file, not both");
+  if (opt.brief !== undefined) return opt.brief;
+  if (!file && !piped()) fail(`a brief is required. ${HOW}`);
   if (!file || file === "-") console.error("phonecall: reading the brief from stdin");
   let text;
   try {
@@ -138,18 +142,24 @@ async function readBrief() {
   } catch (err) {
     fail(`couldn't read the brief: ${err.message}`);
   }
+  if (!/^\s*[{[]/.test(text)) return text;
   try {
     return JSON.parse(text);
   } catch (err) {
-    fail(`the brief isn't valid JSON (${err.message}). ${NEW_FORMAT}`);
+    fail(`the brief looks like JSON but isn't valid (${err.message}). Fix it, or send plain text`);
   }
 }
 
 async function checkBrief(request) {
-  const { brief, warnings } = await api("POST", "/brief/check", request);
+  const { brief, unknowns, warnings } = await api("POST", "/brief/check", request);
   warn(warnings);
-  console.error("phonecall: the brief is complete. Nobody was called. This is what the caller will read:\n");
+  ask(unknowns);
+  console.error("phonecall: nobody was called. This is what the caller would read. Each call prepares it again, so the wording may differ:\n");
   console.log(brief);
+}
+
+function ask(unknowns) {
+  if (unknowns?.length) console.error(`phonecall: they may ask about these, and the brief doesn't say: ${unknowns.join("; ")}`);
 }
 
 function warn(warnings) {
@@ -189,7 +199,6 @@ const { values: opt, positionals: pos } = readArgs({
   allowNegative: true,
   options: {
     help: { type: "boolean", short: "h" },
-    // Free text is no longer accepted. Still read, so that the error can say what to do instead.
     brief: { type: "string" },
     check: { type: "boolean" },
     "disclose-ai": { type: "boolean" },
@@ -215,7 +224,7 @@ switch (opt.help ? "help" : cmd) {
   case "brief": {
     const { template, fields, checklists, guidance } = await api("GET", "/brief");
     const list = (title, lines) => console.error(`${title}\n${lines.map((line) => `  ${line}`).join("\n")}\n`);
-    list("Every field is required. For none, send an empty list: []", Object.entries(fields).map(([name, about]) => `${name.padEnd(12)} ${about}`));
+    list("Fill in what you know and leave out the rest. An empty list, [], means none", Object.entries(fields).map(([name, about]) => `${name.padEnd(12)} ${about}`));
     list("What they usually ask for", Object.entries(checklists).map(([kind, items]) => `${kind}: ${items.join(", ")}`));
     list("Before you call", guidance);
     // Only the template goes to stdout, so it can be saved to a file.
@@ -246,6 +255,7 @@ switch (opt.help ? "help" : cmd) {
     }
     const r = await api("POST", "/jobs", request);
     warn(r.warnings);
+    ask(r.unknowns);
     if (r.note) console.error(`phonecall: ${r.note}`);
     console.error(`phonecall: ${r.recording ? "this call is recorded" : "this call isn't recorded"}`);
     const page = `${config().url}/calls/${r.job_id}`;
@@ -253,7 +263,7 @@ switch (opt.help ? "help" : cmd) {
       console.error(`job ${r.job_id}`);
       console.error(`follow it live: ${page}`);
       await watch(r.job_id, opt.verbose);
-    } else out({ job_id: r.job_id, recording: r.recording, next: `phonecall watch ${r.job_id}`, page });
+    } else out({ job_id: r.job_id, recording: r.recording, unknowns: r.unknowns, next: `phonecall watch ${r.job_id}`, page });
     break;
   }
   case "watch":

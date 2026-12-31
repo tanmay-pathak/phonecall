@@ -40,7 +40,7 @@ for (const [name, via, reply] of [
 test("the caller is told that an answer may not come from its owner", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /Don't say that Robin thinks, said, checked or did something unless the answer says so/);
+  assert.match(c.instructions(), /When the answer comes.*Don't repeat it or say who it came from/);
   assert.doesNotMatch(JSON.stringify(c.sent.find((m) => m.type === "session.update").session), /Robin's answer/);
 });
 
@@ -58,7 +58,7 @@ test("every answer arrives with a reminder that it covers only its question", as
   const c = await askingCall();
   await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
   await until("the pushed answer", () => c.answersGiven().length === 1);
-  const reminder = /covers only what its question asked.*request_input/;
+  const reminder = /settles only what you asked.*needs its own request_input/;
   assert.match(c.outputs().at(-1).note, reminder);
 
   // An answer that arrives while they talk waits until the agent collects it.
@@ -74,16 +74,14 @@ test("every answer arrives with a reminder that it covers only its question", as
 test("a question that gets no answer tells the agent not to agree, and isn't presented as an approval", async () => {
   const c = await askingCall({ answer_timeout: 10 });
   await until("the timeout notice", () => c.answersGiven().length === 1);
-  assert.match(c.answersGiven()[0].note, /Don't agree to it.*nothing is agreed on that part yet.*get back to them/);
+  assert.match(c.answersGiven()[0].note, /Don't agree to it.*this part is open.*get back to them/);
   assert.equal(c.outputs().at(-1).note, undefined);
 });
 
 test("the caller is told to ask before it accepts anything that the brief or an answer doesn't allow", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  const critical = c.instructions().slice(c.instructions().indexOf("## CRITICAL INSTRUCTIONS"));
-  assert.match(critical, /Agree only to what the brief or a clear answer allows.*day, time or price, extra work or a substitute.*`request_input`.*covers only what you asked/);
-  assert.match(critical, /may ask what else they have/);
+  assert.match(c.instructions(), /comes from the brief or an answer.*\n- Agree only to what those clearly allow\. For any other day, time, price or extra, call `request_input` first\. NEVER pay, give card details or sign up unless the brief says you may/);
 });
 
 test("a point can be asked about twice, and a third time isn't sent to the owner", async () => {
@@ -92,7 +90,7 @@ test("a point can be asked about twice, and a third time isn't sent to the owner
   const sent = async () => (await c.events()).filter((e) => e.type === "input_request").map((e) => e.data.id);
   await answerQ1(c, "Blue is fine");
   await until("the answer", () => c.answersGiven().length === 1);
-  assert.match(c.outputs().at(-1).note, /doesn't clearly settle.*isn't a yes.*once more in different words.*get back to them/);
+  assert.match(c.outputs().at(-1).note, /unclear, it isn't a yes.*once more with request_input and retry_of.*second try.*get back to them/);
   ask("Should I book eight o'clock?", "q1");
   await until("the second try", async () => (await sent()).length === 2);
   assert.equal(c.outputs().at(-1).id, "q2");
@@ -129,7 +127,7 @@ test("the same question word for word counts as asking again, even if the agent 
 test("the caller is told that an answer has to settle its question, and to ask one thing at a time", async () => {
   const c = await w.call({}, { principal: "Robin" });
   await c.connect();
-  assert.match(c.instructions(), /doesn't settle the question isn't a yes.*Don't commit\. Ask once more in different words.*get back to them/);
+  assert.match(c.instructions(), /Agree only to what those clearly allow/);
   const { tools } = c.sent.find((m) => m.type === "session.update").session;
   assert.match(tools.find((t) => t.name === "request_input").parameters.properties.question.description, /^One self-contained question.*one fact or decision/);
 });
@@ -140,7 +138,7 @@ test("the report writer is told to point out a commitment that nobody approved",
   await c.say("Thursday it is, then.");
   await c.twilio("completed");
   await c.done();
-  assert.match(c.reportPrompt, /Compare every commitment with the brief and the answers.*covers only what its question asked.*first in the summary.*follow_ups/);
+  assert.match(c.reportPrompt, /Compare every commitment with the original brief and the answers.*covers only what its question asked.*first in the summary.*follow_ups/);
 });
 
 test("a question that is open when the call ends doesn't block watch", async () => {
