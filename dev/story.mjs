@@ -1,13 +1,22 @@
 // A made-up call, played through the real Worker with Twilio and xAI faked. Every name and number is invented.
 import { fileURLToPath } from "node:url";
-import { Response, startWorker, until } from "../tests/fakes.mjs";
+import { brief, Response, startWorker, until } from "../tests/fakes.mjs";
 import { playTones } from "./tones.mjs";
 
 export const startPreview = (port) => startWorker({ assets: fileURLToPath(new URL("../web", import.meta.url)), port, speed: 1 });
 
-const BRIEF = `Move Robin's cleaning at Bright Smile Dental from Thursday at 2pm to any weekday morning next week.
-Robin's date of birth is March 3, 1990, if they need it.
-Don't agree to any fee without asking.`;
+export const BRIEF = brief({
+  who: "Bright Smile Dental, a dentist's office",
+  goal: "I'd like to move Robin's cleaning on Thursday at 2pm to a weekday morning next week.",
+  done: "They confirmed a new day and time.",
+  facts: [{ label: "Date of birth", detail: "March 3, 1990" }],
+  questions: ["Which mornings are open"],
+  unknowns: ["Whether the insurance has changed"],
+  may_agree: ["Any weekday morning next week"],
+  must_refuse: ["Paying by card over the phone"],
+  private: ["Robin would pay up to 40 dollars to move it"],
+  check_when: ["They ask for a fee"],
+});
 
 const REPORT = {
   outcome: "done",
@@ -15,12 +24,13 @@ const REPORT = {
   details: { new_time: "Tuesday at 9:40am", dentist: "Dr. Osei", fee: "Waived" },
   commitments: ["Robin will arrive 10 minutes early to update the insurance form."],
   follow_ups: ["Bring the new insurance card."],
+  unsupported_facts: ["The caller said that Robin has a new insurance card."],
 };
 
 const summary = () => Response.json({ choices: [{ message: { content: JSON.stringify(REPORT) } }], usage: { cost_in_usd_ticks: 31_250_000 } });
 
-export async function startCall(w, to = "+14155550123", brief = BRIEF, answerTimeout = 60) {
-  return w.call({ summary }, { to, brief, for: "Robin", answer_timeout: answerTimeout, record: true });
+export async function startCall(w, to = "+14155550123", about = BRIEF, answerTimeout = 60) {
+  return w.call({ summary }, { to, brief: about, for: "Robin", answer_timeout: answerTimeout, record: true });
 }
 
 const agent = async (c, text, ms = 5000) => {
@@ -89,12 +99,12 @@ export async function listenIn(c) {
 // Calls for the list, oldest first.
 export async function pastCalls(w) {
   const past = [
-    ["+14155550117", "Ask Blue Door Books if they have two copies of Moby Dick.", 26 * 3600_000],
-    ["+14155550142", "Book a haircut at Corner Cuts for Friday at 3pm, under the name Robin.", 5 * 3600_000],
-    ["+14155550168", "Check when order 48213 arrives from Parcel Post.", 2 * 3600_000],
+    ["+14155550117", "I'm looking for two copies of Moby Dick.", 26 * 3600_000],
+    ["+14155550142", "I'd like to book a haircut for Friday at 3pm.", 5 * 3600_000],
+    ["+14155550168", "I'd like to know when order 48213 arrives.", 2 * 3600_000],
   ];
-  for (const [to, brief, ago] of past) {
-    const c = await startCall(w, to, brief);
+  for (const [to, goal, ago] of past) {
+    const c = await startCall(w, to, brief({ goal }));
     await c.twilio("no-answer");
     await c.done();
     await w.registry.age(c.id, ago);
