@@ -1,27 +1,9 @@
 // How often the caller may ask its owner something, because each question can leave a person waiting on the line.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, test } from "node:test";
-import { setTimeout as pause } from "node:timers/promises";
-import { startWorker, until } from "./fakes.mjs";
-
-let w;
-
-before(async () => {
-  w = await startWorker();
-});
-after(async () => {
-  await w?.stop();
-  assert.deepEqual(w?.unexpected, [], "the Worker made a request that has no fake");
-});
-
-// Returns once the caller has had its opening turn.
-async function openedCall(options) {
-  const c = await w.call({}, options);
-  await c.connect();
-  await until("the opening", () => c.prompts() === 1);
-  return c;
-}
+import { test } from "node:test";
+import { openedCall, pause, w } from "./calls.mjs";
+import { until } from "./fakes.mjs";
 
 const isOutput = (callId) => (m) => m.item?.type === "function_call_output" && m.item.call_id === callId;
 

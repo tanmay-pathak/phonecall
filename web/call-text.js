@@ -18,6 +18,17 @@ export function duration(ms) {
 /** @param {number} at */
 export const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
+/** The heading for a day in the list of calls. @param {number} at */
+export function day(at) {
+  const date = new Date(at);
+  const other = new Date();
+  if (date.toDateString() === other.toDateString()) return "Today";
+  const thisYear = other.getFullYear();
+  other.setDate(other.getDate() - 1);
+  if (date.toDateString() === other.toDateString()) return "Yesterday";
+  return date.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", ...(date.getFullYear() !== thisYear && { year: "numeric" }) });
+}
+
 const STATUS = { dialing: "Dialing", ringing: "Ringing", connected: "On the call", ended: "Writing the report", done: "Ended" };
 /** @param {keyof typeof STATUS} status */
 export const statusText = (status) => STATUS[status];
@@ -72,8 +83,8 @@ export function exchange({ type, data }, agent) {
 
 /** What happens when nobody answers in time. @param {string} agent @param {number} seconds */
 export function countdown(agent, seconds) {
-  if (seconds <= 0) return `Time's up. ${agent} says they'll have to get back to them on that part, and carries on. You can still answer.`;
-  return `${seconds} ${seconds === 1 ? "second" : "seconds"} left. Then ${agent} says they'll have to get back to them on that part, and carries on.`;
+  if (seconds <= 0) return `Time's up. ${agent} tells them you'll get back to them, and carries on. You can still answer.`;
+  return `${duration(seconds * 1000)} left to answer`;
 }
 
 /**
@@ -104,11 +115,10 @@ export function recordingText(recording, answered) {
  * What the Listen control shows.
  * @param {import("../src/protocol").AudioState} audio
  * @param {import("./player.js").PlayerState} player
- * @param {boolean} recorded
  * @returns {{ state: "ready" | "connecting" | "live" | "muted" | "ended" | "unavailable", title: string, detail: string }}
  */
-export function listening(audio, player, recorded) {
-  if (audio === "ended") return { state: "ended", title: "Audio ended", detail: recorded ? "The call is over." : "This call wasn't recorded, so there's nothing to play back." };
+export function listening(audio, player) {
+  if (audio === "ended") return { state: "ended", title: "Audio ended", detail: "The call is over." };
   if (audio === "off") return { state: "unavailable", title: "No live audio", detail: "Listening was turned off for this call." };
   if (audio === "lost") return { state: "unavailable", title: "Audio unavailable", detail: "The live audio stopped, and can't be restarted for this call." };
   if (player === "failed") return { state: "unavailable", title: "Audio unavailable", detail: "This browser couldn't start the audio." };

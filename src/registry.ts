@@ -11,6 +11,7 @@ export type JobRow = {
   attached: number;
   brief: string;
   cost: CostSum | null;
+  outcome: string | null;
 };
 
 const MAX_FAILURES = 5;
@@ -27,7 +28,8 @@ export class Registry extends DurableObject<Env> {
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, "to" TEXT, status TEXT, created_at INTEGER, attached INTEGER DEFAULT 0, brief TEXT)`);
     // Added after the first version. `cost` is JSON.
-    if (!ctx.storage.sql.exec(`SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'cost'`).toArray().length) ctx.storage.sql.exec(`ALTER TABLE jobs ADD COLUMN cost TEXT`);
+    for (const column of ["cost", "outcome"])
+      if (!ctx.storage.sql.exec(`SELECT 1 FROM pragma_table_info('jobs') WHERE name = ?`, column).toArray().length) ctx.storage.sql.exec(`ALTER TABLE jobs ADD COLUMN ${column} TEXT`);
     // `minutes` is what the call reserved, and then what it used.
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, day TEXT, minutes INTEGER, hold_until INTEGER, settled INTEGER DEFAULT 0)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, expires_at INTEGER)`);
@@ -73,9 +75,10 @@ export class Registry extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`UPDATE jobs SET status = 'done' WHERE status != 'done' AND id IN (SELECT id FROM reservations WHERE settled = 0 AND hold_until <= ?)`, now);
   }
 
-  update(id: string, fields: { status?: JobStatus; attached?: boolean }) {
+  update(id: string, fields: { status?: JobStatus; attached?: boolean; outcome?: string }) {
     // Updates can arrive out of order, and done is final.
     if (fields.status) this.ctx.storage.sql.exec(`UPDATE jobs SET status = ? WHERE id = ? AND status != 'done'`, fields.status, id);
+    if (fields.outcome) this.ctx.storage.sql.exec(`UPDATE jobs SET outcome = ? WHERE id = ?`, fields.outcome, id);
     if (fields.attached) this.ctx.storage.sql.exec(`UPDATE jobs SET attached = 1 WHERE id = ?`, id);
   }
 

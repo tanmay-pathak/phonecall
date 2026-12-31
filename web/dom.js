@@ -17,6 +17,16 @@ export function h(tag, props = {}, ...children) {
   return el;
 }
 
+/** Makes these the children of `parent`. One that is already in place isn't touched, so it keeps keyboard focus. @param {Element} parent @param {Element[]} children */
+export function arrange(parent, children) {
+  for (const child of [...parent.children]) if (!children.includes(child)) child.remove();
+  let next = parent.firstElementChild;
+  for (const child of children) {
+    if (child === next) next = next.nextElementSibling;
+    else parent.insertBefore(child, next);
+  }
+}
+
 /** Sets text only when it changed, so screen readers don't repeat it. @param {Element} el @param {string} text */
 export function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;

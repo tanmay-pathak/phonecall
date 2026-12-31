@@ -155,7 +155,8 @@ test("the list has the calls, and an unknown call says so", async () => {
   const c = await liveCall();
   const rows = await (await w.browse("GET", "/app/calls", { cookie })).json();
   assert.equal(rows[0].id, c.id);
-  assert.deepEqual(Object.keys(rows[0]), ["id", "to", "brief", "status", "created_at", "cost"]);
+  assert.deepEqual(Object.keys(rows[0]), ["id", "to", "brief", "status", "created_at", "cost", "outcome"]);
+  assert.equal(rows[0].outcome, null);
   const s = await events({ id: "job_missing" });
   await until("the socket to close", () => s.closed === 4004);
 });

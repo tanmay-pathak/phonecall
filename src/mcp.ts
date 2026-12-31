@@ -4,10 +4,10 @@ import { job, registry, startJob, waitForTurn } from "./jobs";
 import type { Env } from "./types";
 
 // Minimal stateless MCP server (Streamable HTTP, JSON responses only).
-const INSTRUCTIONS = `Make phone calls with a voice agent that talks naturally. It opens with a plain request, like any person would, and gives a name only when asked or when the task needs one. Call screening and voicemail get its name. It says that it is an AI whenever someone asks, but not unprompted. Some places require disclosure at the start of a call: if you need it, set disclose_ai.
-1. phonecall_start with the number and a structured brief. Think the call through first: the caller knows only what the brief says, and never guesses. If something is missing, no call is placed and you get back the questions to answer.
-2. phonecall_watch until it returns. "input_request": the agent is on the line waiting for your answer, so reply within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
-Use simulate (a persona) for a test call where a second AI plays the other side and nobody is dialed.
+const INSTRUCTIONS = `Make phone calls with a voice agent. It opens with a plain request, and says that it is an AI whenever someone asks, but not unprompted. Some places require saying so at the start: then set disclose_ai.
+1. phonecall_start with the number and a brief. Think the call through first: the caller knows only what the brief says. If something is missing, nobody is called and you get back what to answer.
+2. phonecall_watch until it returns. "input_request": the caller is on the line waiting, so answer within about a minute with phonecall_reply, then watch again. "running": watch again. "done": the report is included.
+For a test call that dials nobody, set simulate.
 
 Before you write a brief:
 ${GUIDANCE.map((line) => `- ${line}`).join("\n")}
@@ -24,7 +24,7 @@ const TOOLS = [
       properties: {
         to: { type: "string", description: "US or Canadian number to call in E.164 form, like +14155550100. Omit when simulating." },
         brief: BRIEF_SCHEMA,
-        for: { type: "string", description: "The real name of the person the call is for, never a placeholder like \"a customer\". Optional. The caller says it only if asked, when the task needs it, or to call screening and voicemail. If you leave it out, the caller asks you before it tells anyone who the call is for. If the name must not be said, put it in the brief's private list." },
+        for: { type: "string", description: "The real name of the person the call is for, never a placeholder like \"a customer\". The caller says it only when asked or needed, or to call screening and voicemail. If you leave it out, the caller asks you before it tells anyone. If it must not be said, put it in the brief's private list." },
         max_minutes: { type: "number", description: "Hard limit on call length, 1-30 (default 10)." },
         answer_timeout: { type: "number", description: "Seconds the caller waits for your reply to a question (default 60)." },
         voicemail: {
@@ -34,8 +34,8 @@ const TOOLS = [
         },
         voicemail_message: { type: "string", description: "Leave exactly this message on voicemail, up to 1000 characters. Implies voicemail: message." },
         disclose_ai: { type: "boolean", description: "Say at the start of the call that the caller is an AI (default false). It always says so when asked." },
-        listen: { type: "boolean", description: "Whether the owner can listen to the call live in the web app. Set both this and record to false to keep its audio out of the Worker (default: the server's LISTEN setting, normally on)." },
-        record: { type: "boolean", description: "Whether to record the call's audio, so the owner can play it back in the web app. By default only simulated calls and Canadian numbers are recorded, not US or toll-free numbers. Recording laws vary, and many places need everyone's consent. The caller doesn't announce it, but says so if asked, and stops if someone objects." },
+        listen: { type: "boolean", description: "Whether the owner can listen live in the web app (default: the server's LISTEN setting, normally on). To keep the audio out of the Worker, set this and record to false." },
+        record: { type: "boolean", description: "Whether to record the audio for the owner to play back (default: only simulated calls and Canadian numbers, not US or toll-free ones). Many places need everyone's consent. The caller doesn't announce it, but says so if asked, and stops if someone objects." },
         simulate: { type: "string", description: "Test only: persona for a second AI that plays the other side: a person, or a recording such as a phone menu, call screening or voicemail. Nobody is dialed." },
       },
       required: ["brief"],
@@ -52,7 +52,7 @@ const TOOLS = [
   },
   {
     name: "phonecall_reply",
-    description: "Answer the agent's question while the call is live. The agent relays it to the other person right away. If delivered is false, the caller hasn't said it, and the note says why. Don't send it again.",
+    description: "Answer the caller's question while the call is live. If delivered is false, the caller hasn't said it, and the note says why. Don't send it again.",
     inputSchema: {
       type: "object",
       properties: { job_id: { type: "string" }, question_id: { type: "string" }, answer: { type: "string" } },

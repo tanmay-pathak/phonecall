@@ -60,7 +60,7 @@ export async function handleApp(req: Request, env: Env, url: URL): Promise<Respo
       return ok(cookie("", 0));
     case "GET calls": {
       const rows = await registry(env).list(50);
-      return Response.json(rows.map(({ id, to, brief, status, created_at, cost }) => ({ id, to, brief, status, created_at, cost })), { headers: { "Cache-Control": "no-store" } });
+      return Response.json(rows.map(({ id, to, brief, status, created_at, cost, outcome }) => ({ id, to, brief, status, created_at, cost, outcome })), { headers: { "Cache-Control": "no-store" } });
     }
     case "POST calls/:id/reply": {
       const { question_id, answer } = await body(req);

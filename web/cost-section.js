@@ -18,6 +18,14 @@ export function sumText({ micros, basis, missing }) {
   return { amount: money(micros), mark: missing ? `${BASIS[basis]}, ${MISSING[missing]}` : BASIS[basis] };
 }
 
+/** A total for the list, in whole cents. The call's page has the exact amounts. @param {CostSum} sum */
+export function roundedText(sum) {
+  const { micros, basis, missing } = sum;
+  if (micros === null) return sumText(sum).amount;
+  const amount = micros > 0 && micros < 5000 ? "under $0.01" : `${basis === "billed" ? "" : "about "}$${(micros / 1_000_000).toFixed(2)}`;
+  return missing === "waiting" ? `${amount} so far` : missing ? `${amount}, part unknown` : amount;
+}
+
 /** @param {CostLine} line */
 function lineText(line) {
   if ("micros" in line) return { amount: money(line.micros), mark: BASIS[line.state] };

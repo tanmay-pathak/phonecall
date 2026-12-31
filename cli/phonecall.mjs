@@ -278,7 +278,7 @@ switch (opt.help ? "help" : cmd) {
     break;
   }
   case "list":
-    for (const j of await api("GET", `/jobs?limit=${opt.limit ?? 20}`)) console.log(`${j.id}  ${new Date(j.created_at).toLocaleString()}  ${j.status.padEnd(9)} ${j.to}  ${j.brief.split("\n")[0].slice(0, 60)}`);
+    for (const j of await api("GET", `/jobs?limit=${opt.limit ?? 20}`)) console.log(`${j.id}  ${new Date(j.created_at).toLocaleString()}  ${(j.outcome ?? j.status).padEnd(12)} ${j.to}  ${j.brief.split("\n")[0].slice(0, 60)}`);
     break;
   case "hangup":
     if (!pos[0]) fail("usage: phonecall hangup <job>");

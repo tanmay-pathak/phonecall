@@ -223,7 +223,7 @@ async function checkLayout() {
     await ask(c, QUESTION, 0);
     await each(async (p) => {
       await p.getByRole("heading", { name: QUESTION }).waitFor();
-      await p.getByText(/seconds left\. Then Alex says they'll have to get back to them on that part, and carries on\./).waitFor();
+      await p.getByText(/^0:\d\d left to answer$/).waitFor();
       assert.equal(await p.getByRole("log").getByText(QUESTION).count(), 0);
       assert.equal(await p.getByRole("alert").filter({ hasText: QUESTION }).count(), 1);
     });
@@ -266,7 +266,7 @@ async function checkLayout() {
 
     await ask(c, "Is Dr. Osei okay?", 0);
     await each((p) => p.getByRole("log").getByText("The time ran out.").waitFor({ timeout: 25_000 }));
-    await page.getByText("Time's up. Alex says they'll have to get back to them on that part, and carries on. You can still answer.").waitFor();
+    await page.getByText("Time's up. Alex tells them you'll get back to them, and carries on. You can still answer.").waitFor();
     await answerBox.fill("Yes, anyone is fine.");
     await send.tap();
     await each((p) => p.getByRole("log").getByText("You answered late").waitFor());
@@ -463,6 +463,8 @@ async function checkRecording() {
     await plain.twilio("completed");
     await page.getByRole("heading", { name: "Done" }).waitFor();
     assert.equal(await player.count(), 0);
+    await page.getByText("This call wasn't recorded, so there's nothing to play back.").waitFor();
+    assert.equal(await page.getByRole("region", { name: "Live audio" }).count(), 0);
     step("a call that isn't recorded says so, and has no player");
 
     const c = await startCall(w);
@@ -596,12 +598,13 @@ async function checkCosts() {
     assert.deepEqual(tops, [...tops].sort((a, b) => a - b), "the report, then the total, then the lines");
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
     assert.ok(await fits(), "no sideways scrolling");
-    const total = await costs.locator(".cost-total strong").innerText();
     await page.getByRole("link", { name: "All calls" }).tap();
-    await page.getByRole("listitem").getByText(total).waitFor();
+    const listed = page.getByRole("listitem");
+    await listed.getByText(/^about \$0\.\d\d$/).waitFor();
+    await listed.getByText("Done", { exact: true }).waitFor();
     assert.ok(await fits(), "no sideways scrolling in the list");
     assert.deepEqual(problems, []);
-    step("a finished call shows what it cost, marks each amount, and fills in a late price");
+    step("a finished call shows what it cost, marks each amount, and fills in a late price, and the list shows how it went");
   } finally {
     await w.stop();
   }

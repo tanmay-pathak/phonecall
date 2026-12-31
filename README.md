@@ -81,7 +81,7 @@ An agent calls `phonecall_start`, then calls `phonecall_watch` repeatedly. What 
 
 ## Follow a call in the browser
 
-Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls, and each call's page shows the transcript as people speak. From that page you can also answer the caller's questions. **Hang up** ends a live call with one tap, from its page or from the list.
+Open your Worker's URL, `https://phonecall.<you>.workers.dev`, on a phone or a computer. Sign in with the token from `~/.config/phonecall/token`. You see your recent calls by day, with how each one went. Each call's page shows the transcript as people speak. From that page you can also answer the caller's questions. **Hang up** ends a live call with one tap, from its page or from the list.
 
 Tap **Listen** to hear both sides live. They can't hear you, and the page has no way to send sound into the call. **Mute sound** and **Stop listening** change only what you hear. To hear a call again later, it has to be [recorded](#recordings).
 
@@ -145,7 +145,7 @@ The page says that a recording is incomplete if the audio connection dropped, th
 
 ## What a call cost
 
-A finished call's page shows a total, a Twilio subtotal and an xAI subtotal, with the lines behind each. The list of calls shows each total. `phonecall report` has the same amounts under `costs`, in millionths of a US dollar.
+A finished call's page shows a total, a Twilio subtotal and an xAI subtotal, with the lines behind each. The list of calls shows each total in whole cents, with "about" if any of it is estimated. `phonecall report` has the same amounts under `costs`, in millionths of a US dollar.
 
 Every amount is marked. **Billed** means that the provider reported it. **Estimated** means that the Worker worked it out from usage and a list price.
 
