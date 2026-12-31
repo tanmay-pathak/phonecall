@@ -196,7 +196,7 @@ function watchCall(id) {
     state,
     player,
     connection: () => connection?.state ?? "connecting",
-    reply: async (question_id, answer) => void (await api("POST", `/calls/${id}/reply`, { question_id, answer })),
+    reply: (question_id, answer) => api("POST", `/calls/${id}/reply`, { question_id, answer }),
     hangup: () => endCall(id, signedOut),
     loadCosts: () =>
       api("GET", `/calls/${id}/costs`).catch((err) => {

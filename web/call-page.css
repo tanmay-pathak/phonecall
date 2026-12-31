@@ -551,6 +551,15 @@
   color: var(--on-yellow);
 }
 
+.answer-notice:empty {
+  display: none;
+}
+
+.answer-notice {
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--red);
+}
+
 .question[data-status="timed_out"] {
   background: light-dark(#fff3b0, #3b3510);
   color: var(--ink);

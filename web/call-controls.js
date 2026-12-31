@@ -10,7 +10,7 @@ import { hangupButton } from "./hangup.js";
  * @property {import("./call-state.js").CallState} state
  * @property {import("./player.js").Player} player
  * @property {() => "connecting" | "open" | "retrying" | "closed"} connection
- * @property {(id: string, answer: string) => Promise<void>} reply
+ * @property {(id: string, answer: string) => Promise<{ delivered: boolean, note?: string }>} reply
  * @property {() => Promise<void>} hangup
  * @property {() => Promise<import("../src/protocol").CostsView>} loadCosts
  * @property {() => Promise<void>} keepRecording
@@ -50,7 +50,9 @@ export function questionCards({ state, reply }) {
   const el = h("div", { className: "questions" });
   // For screen readers. The cards can't be the live region, because their countdown changes every second.
   const alert = h("p", { className: "visually-hidden", role: "alert" });
-  el.append(alert);
+  // What became of an answer that the caller didn't get at once. Its card is gone by then.
+  const notice = h("p", { className: "answer-notice", role: "status" });
+  el.append(alert, notice);
   /** @type {Map<string, { card: HTMLElement, left: HTMLElement }>} */
   const cards = new Map();
 
@@ -72,8 +74,9 @@ export function questionCards({ state, reply }) {
             button.disabled = true;
             setText(problem, "");
             try {
-              await reply(q.id, answer);
-              setText(button, "Sent");
+              const { delivered, note } = await reply(q.id, answer);
+              setText(button, delivered ? "Sent" : "Saved");
+              setText(notice, delivered ? "" : note ?? "This hasn't been passed on yet.");
             } catch (err) {
               button.disabled = false;
               setText(problem, `Not sent: ${/** @type {Error} */ (err).message}`);
@@ -105,6 +108,7 @@ export function questionCards({ state, reply }) {
       const made = card(q);
       cards.set(q.id, made);
       el.append(made.card);
+      setText(notice, "");
       if (q.status === "pending") setText(alert, `Question for you: ${q.text}`);
     }
     if (!open.length) setText(alert, "");
