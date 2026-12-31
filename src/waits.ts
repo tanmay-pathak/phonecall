@@ -19,6 +19,9 @@ export const WAITS = {
 export type Wait = keyof typeof WAITS;
 export type QuietKind = Exclude<Wait, "reply" | "back">;
 
+// How long a reply waits to see the caller use the answer, before it says that it hasn't been passed on yet.
+export const ANSWER_USED_MS = 5_000;
+
 // The call is finishing from here on, so these are short.
 // How long they get to reply to the agent's last words before the call moves on to its end.
 export const LAST_REPLY_MS = 4_000;

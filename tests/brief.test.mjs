@@ -64,6 +64,7 @@ test("an empty list means none, but the unfilled template and placeholder text a
 test("something private can't also be in a part that the caller may share", () => {
   const { problems } = parseBrief(brief({ facts: [{ label: "Budget", detail: "The budget is 4,000 dollars." }], private: ["the budget is 4,000 dollars"] }));
   assert.match(problems[0], /^private, item 1:.*may share/);
+  for (const also of [{ facts: [{ label: "Budget", detail: "4,000 dollars" }] }, { done: "They agreed to the budget, 4,000 dollars." }]) assert.equal(parseBrief(brief({ ...also, private: ["Budget: 4,000 dollars"] })).problems.length, 1);
 });
 
 test("too many questions and script-like text give a warning, not a refusal", () => {
@@ -194,7 +195,7 @@ test("the list shows the goal", async () => {
 
 test("the report lists facts that the caller wasn't given, and the CLI says to check them", async () => {
   const claim = "Two of the walls are open studs";
-  for (const [unsupported_facts, expected] of [[[claim], [claim]], [undefined, []]]) {
+  for (const [unsupported_facts, expected] of [[[claim], [claim]], [[], []], [undefined, null]]) {
     const c = await w.call({ summary: () => Response.json({ choices: [{ message: { content: JSON.stringify({ outcome: "done", summary: "Done.", unsupported_facts }) } }] }) });
     await c.connect();
     await c.say("How many walls?");
@@ -203,6 +204,7 @@ test("the report lists facts that the caller wasn't given, and the CLI says to c
     assert.deepEqual(report.unsupported_facts, expected);
     assert.match(c.reportPrompt, /unsupported_facts.*neither the brief nor an answer says/);
     const { stderr } = await cli(["report", c.id]);
-    assert.equal(/check this.*may have.*Two of the walls/.test(stderr), expected.length > 0);
+    assert.equal(/check this.*may have.*Two of the walls/.test(stderr), !!expected?.length);
+    assert.equal(/couldn't check whether the caller made anything up/.test(stderr), expected === null);
   }
 });

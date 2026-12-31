@@ -53,6 +53,8 @@ export function questionCards({ state, reply }) {
   // What became of an answer that the caller didn't get at once. Its card is gone by then.
   const notice = h("p", { className: "answer-notice", role: "status" });
   el.append(alert, notice);
+  /** The answer that the notice is about, while it can still be passed on. @type {string | null} */
+  let noticeFor = null;
   /** @type {Map<string, { card: HTMLElement, left: HTMLElement }>} */
   const cards = new Map();
 
@@ -76,7 +78,9 @@ export function questionCards({ state, reply }) {
             try {
               const { delivered, note } = await reply(q.id, answer);
               setText(button, delivered ? "Sent" : "Saved");
-              setText(notice, delivered ? "" : note ?? "This hasn't been passed on yet.");
+              const used = delivered || state.questions.get(q.id)?.used;
+              setText(notice, used ? "" : note ?? "This hasn't been passed on yet.");
+              noticeFor = used || state.over ? null : q.id;
             } catch (err) {
               button.disabled = false;
               setText(problem, `Not sent: ${/** @type {Error} */ (err).message}`);
@@ -97,6 +101,11 @@ export function questionCards({ state, reply }) {
   }
 
   function update() {
+    // Once the call is over, the transcript and the report say what became of it.
+    if (noticeFor && (state.over || state.questions.get(noticeFor)?.used)) {
+      setText(notice, "");
+      noticeFor = null;
+    }
     const open = state.over ? [] : [...state.questions.values()].filter((q) => q.status !== "answered");
     for (const [id, { card }] of cards) {
       if (open.some((q) => q.id === id)) continue;
@@ -240,7 +249,9 @@ export function reportSection({ state }) {
         list("Not passed on, because the answer came too late", report.not_passed_on),
         Array.isArray(report.unsupported_facts) && report.unsupported_facts.length
           ? h("div", { className: "report-check" }, h("h3", {}, "Check this"), h("p", {}, "The caller may have said these without being told. This is a model's judgment, so check the transcript."), h("ul", {}, ...report.unsupported_facts.map((i) => h("li", {}, plain(i)))))
-          : null,
+          : report.unsupported_facts === null
+            ? h("p", { className: "report-check" }, "Check the transcript. The report couldn't check whether the caller made anything up.")
+            : null,
       ].filter((n) => n !== null),
     );
   }

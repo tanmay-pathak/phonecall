@@ -301,8 +301,10 @@ test("an answered question reaches the voice agent", async () => {
   const c = await askingCall();
   const turn = await w.mcp("phonecall_watch", { job_id: c.id });
   assert.deepEqual([turn.type, turn.question_id, turn.question], ["input_request", "q1", "Is eight okay?"]);
-  assert.deepEqual(await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" }), { ok: true, delivered: true });
+  const reply = w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
   await until("the answer", () => c.answersGiven().some((a) => a.answer === "Yes"));
+  speak(c, "Yes, eight works.");
+  assert.deepEqual(await reply, { ok: true, delivered: true });
   assert.equal((await c.watch()).pending.length, 0);
   assert.match((await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "No" })).error, /already answered/);
 });
@@ -1022,6 +1024,24 @@ test("a transcript that comes after the agent chose to stay quiet still counts a
   await until("another look at what they said", () => c.prompts() === 2, 600);
 });
 
+for (const [name, words, kind] of [["a remark to someone else", "Can you check the back shelf?", "pause"], ["hold music", "La la la, thank you for holding.", "recording"]]) {
+  test(`someone who comes back after ${name} isn't left in silence`, async () => {
+    const c = await heldCall(words);
+    c.voice({ type: "response.created" });
+    await quiet(c, kind);
+    c.voice({ type: "response.done" });
+    talks(c, true);
+    await c.say("Yeah, please.");
+    talks(c, false);
+    const before = c.prompts();
+    c.voice({ type: "response.created" });
+    await quiet(c, "hold");
+    c.voice({ type: "response.done" });
+    await until("another look at what they said", () => c.prompts() > before, 600);
+    assert.match(c.outputs().at(-1).if_person, /full sentence or a reply to you, answer them now/);
+  });
+}
+
 for (const [name, words, kind] of [["hold music", "La la la, thank you for holding.", "recording"], ["a noise without words", undefined, "hold"]]) {
   test(`${name} during a hold doesn't make the agent speak`, async () => {
     const c = await heldCall(words);
@@ -1182,12 +1202,38 @@ test("an answer that comes after the call is reported as not passed on", async (
 
 test("an answer that the caller could use isn't reported as late", async () => {
   const c = await waitingCall();
-  assert.equal((await answerQ1(c)).delivered, true);
+  const reply = answerQ1(c);
   await until("the answer", () => c.answersGiven().length === 1);
   speak(c, "Yes, that works.");
+  assert.equal((await reply).delivered, true);
   await c.twilio("completed");
   assert.deepEqual((await c.done()).report.not_passed_on, []);
 });
+
+test("an answer isn't called delivered if they hang up before the caller says it", async () => {
+  const c = await waitingCall();
+  const reply = answerQ1(c);
+  await until("the answer", () => c.answersGiven().length === 1);
+  await c.twilio("completed");
+  assert.equal((await reply).delivered, false);
+  assert.equal((await c.done()).report.not_passed_on.length, 1);
+});
+
+for (const [name, words, goodbye, missed] of [
+  ["only says goodbye again", "Bye.", true, 1],
+  ["goes on with the call", "Oh, and yes, that works.", false, 0],
+])
+  test(`an answer after the goodbye is ${missed ? "not passed on" : "passed on"} if the caller ${name}`, async () => {
+    const c = await waitingCall();
+    speak(c, "I'll get back to you. Thanks so much, bye.", () => endCall(c, { goodbye: "this_turn" }));
+    await until("the end of the call to be near", () => c.outputs().some((o) => o.status === "waiting"));
+    await startTalking(c);
+    assert.equal((await answerQ1(c)).delivered, false);
+    speak(c, words, goodbye ? () => endCall(c, { goodbye: "this_turn" }) : undefined);
+    await until("the caller's words", async () => (await c.events()).some((e) => e.data.text === words));
+    await c.twilio("completed");
+    assert.equal((await c.done()).report.not_passed_on.length, missed);
+  });
 
 test("an answer that the caller typed into a menu isn't reported as late", async () => {
   const c = await waitingCall();
@@ -1544,13 +1590,16 @@ test("an answer that arrives between their last word and the reply to it isn't l
   await startTalking(c);
   c.voice({ type: "input_audio_buffer.speech_stopped" });
   await pause(50);
-  await slow.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  // The reply itself waits to see whether the answer gets used.
+  const reply = slow.mcp("phonecall_reply", { job_id: c.id, question_id: "q1", answer: "Yes" });
+  await until("the saved answer", async () => (await c.events()).some((e) => e.type === "answer"));
   c.voice({ type: "response.created" });
   await until("the cancel", () => cancels(c) === 1);
   assert.deepEqual([c.prompts(), c.answersGiven().length], [1, 0]);
   c.voice({ type: "response.done" });
   await until("the prompt", () => c.prompts() === 2);
   assert.equal(c.answersGiven().length, 1);
+  await reply;
 });
 
 test("an answer still gets through if xAI never confirms the canceled turn", async () => {

@@ -6,7 +6,7 @@ import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE
 import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
-import { GOODBYE_MS, GOODBYE_SPEECH_MS, LAST_REPLY_MS, type QuietKind, type Wait, WAITS } from "./waits";
+import { ANSWER_USED_MS, GOODBYE_MS, GOODBYE_SPEECH_MS, LAST_REPLY_MS, type QuietKind, type Wait, WAITS } from "./waits";
 import type { AnswerRoute, Env, Job, JobEvent, JobStatus, Question, Report, Voicemail } from "./types";
 
 const TERMINAL = new Set(["completed", "busy", "no-answer", "failed", "canceled"]);
@@ -53,7 +53,8 @@ export interface StartInput {
 }
 
 type Answer = { question: string; answer: string | null; note?: string };
-type Queued = Answer & { id?: string };
+// `late` came after the goodbye.
+type Queued = Answer & { id?: string; late?: boolean };
 type Reply = { ok: true; delivered: boolean; note?: string };
 
 // A question that timed out carries its own note.
@@ -138,7 +139,9 @@ export class CallJob extends DurableObject<Env> {
   simAudioEndsAt = 0;
   queue: Queued[] = [];
   // Questions whose answers the agent was given, until it next speaks.
-  given: string[] = [];
+  given: { id: string; late?: boolean }[] = [];
+  // Replies waiting to learn whether their answer was used. Called when one is, or when the call ends.
+  answerWaiters = new Set<() => void>();
   // Which question first raised the point that each question asks about. Asking again shares its first question's id.
   firstAsk = new Map<string, string>();
   // Running from when they stop talking until xAI's reply starts.
@@ -566,10 +569,30 @@ export class CallJob extends DurableObject<Env> {
       return { ok: true, delivered: false, note: "This wasn't passed on, because the call is over or ending." };
     }
     const saidGoodbye = this.closing === "hang_up";
-    this.deliver({ id: questionId, question: q.question, answer });
+    this.deliver({ id: questionId, question: q.question, answer, late: saidGoodbye });
     if (saidGoodbye) return { ok: true, delivered: false, note: "This wasn't passed on, because the caller has already said goodbye. It can still use it if they speak again." };
-    if (!this.queue.some((a) => a.id === questionId)) return { ok: true, delivered: true };
-    return { ok: true, delivered: false, note: "The caller gets this at its next turn. If the call ends first, the report says that it wasn't passed on." };
+    if (await this.used(questionId)) return { ok: true, delivered: true };
+    return { ok: true, delivered: false, note: this.over ? "This wasn't passed on, because the call ended first." : "The caller hasn't passed this on yet. Don't send it again. If the call ends first, the report says so." };
+  }
+
+  // Whether the agent spoke with this answer in hand. Gives it a few seconds to do so.
+  private async used(id: string): Promise<boolean> {
+    const isUsed = () => this.questions().some((q) => q.id === id && q.passedOn);
+    let expired = false;
+    while (!isUsed() && !expired && !this.over)
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.answerWaiters.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          expired = true;
+          done();
+        }, ANSWER_USED_MS);
+        this.answerWaiters.add(done);
+      });
+    return isUsed();
   }
 
   // Answers that the agent never had a chance to say. Final only once the call is ending.
@@ -825,7 +848,7 @@ export class CallJob extends DurableObject<Env> {
         this.unanswered = 0;
         // The agent has spoken since the hold and they are talking again, so the conversation goes on.
         if (this.leftWaiting) this.held = null;
-        if (this.held === "hold") this.heardInHold ??= "sound";
+        if (this.held) this.heardInHold ??= "sound";
         this.clearClosingTimer();
         if (this.lastReplyOpen) this.scheduleHangup(GOODBYE_SPEECH_MS);
         if (this.endingUnanswered) this.resumeAfterSilence();
@@ -857,6 +880,8 @@ export class CallJob extends DurableObject<Env> {
         break;
       case "response.done":
         this.turnUsed();
+        // After a goodbye, a turn that only says goodbye again doesn't pass anything on.
+        if (this.spokeThisTurn && !this.closing && !this.hangupPending) this.answersUsed(true);
         this.responseActive = false;
         this.setPartial("");
         this.restartConfirmationTimer();
@@ -936,7 +961,8 @@ export class CallJob extends DurableObject<Env> {
       case "stay_quiet": {
         const kind: QuietKind = Object.hasOwn(QUIET_KINDS, args.kind) ? args.kind : "hold";
         this.emit("quiet", { waiting_for: QUIET_KINDS[kind] });
-        this.held = kind === "hold" || kind === "recording" ? kind : null;
+        // A side remark during a hold doesn't end it.
+        if (kind !== "pause" || this.held !== "hold") this.held = kind === "hold" || kind === "recording" ? kind : null;
         if (kind !== "hold" && kind !== "pause") this.heardInHold = null;
         if (kind === "recording") this.unanswered = 0;
         this.output(callId, { ok: true, ...(kind === "recap" && { note: RECAP_NOTE }), ...(kind === "hold" && { note: HOLD_NOTE }) }, false);
@@ -996,8 +1022,8 @@ export class CallJob extends DurableObject<Env> {
   // Everything the agent hasn't been told yet, as it reads it.
   private take() {
     const taken = this.queue.splice(0);
-    this.given.push(...taken.flatMap((a) => a.id ?? []));
-    return withNote(taken.map(({ id: _id, ...answer }) => answer));
+    this.given.push(...taken.flatMap(({ id, late }) => (id ? [{ id, late }] : [])));
+    return withNote(taken.map(({ id: _id, late: _late, ...answer }) => answer));
   }
 
   // An answer has to reach the agent before its next words, or it says that it's still checking.
@@ -1035,8 +1061,15 @@ export class CallJob extends DurableObject<Env> {
   }
 
   // The agent spoke or pressed keys with these answers in hand, so they weren't too late.
-  private answersUsed() {
-    for (const id of this.given.splice(0)) this.ctx.storage.sql.exec(`UPDATE questions SET passed_on = 1 WHERE id = ?`, id);
+  private answersUsed(lateToo = false) {
+    const used = this.given.filter((a) => lateToo || !a.late);
+    if (!used.length) return;
+    this.given = this.given.filter((a) => !used.includes(a));
+    for (const { id } of used) {
+      this.ctx.storage.sql.exec(`UPDATE questions SET passed_on = 1 WHERE id = ?`, id);
+      this.emit("answer_used", { id });
+    }
+    for (const wake of this.answerWaiters) wake();
   }
 
   private turnUsed() {
@@ -1328,6 +1361,7 @@ export class CallJob extends DurableObject<Env> {
     this.setSpeaking(false);
     this.setStatus("ended", { reason: job.endReason });
     this.reportMissed();
+    for (const wake of this.answerWaiters) wake();
     this.live.callEnded();
     this.recorder.finish(job.endedAt);
     this.costs.finish(job);
@@ -1436,7 +1470,7 @@ export class CallJob extends DurableObject<Env> {
           details: parsed.details ?? {},
           commitments: parsed.commitments ?? [],
           follow_ups: parsed.follow_ups ?? [],
-          unsupported_facts: Array.isArray(parsed.unsupported_facts) ? parsed.unsupported_facts : [],
+          unsupported_facts: Array.isArray(parsed.unsupported_facts) ? parsed.unsupported_facts : null,
           ...messageLeft(outcome, parsed.message_left),
         };
       } catch (err) {
@@ -1444,6 +1478,6 @@ export class CallJob extends DurableObject<Env> {
       }
     }
     const outcome = job.endCall?.outcome ?? "partial";
-    return { ...empty(outcome, `Summary failed (${String(failure).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`), ...messageLeft(outcome) };
+    return { ...empty(outcome, `Summary failed (${String(failure).slice(0, 120)}). Agent note: ${job.endCall?.notes ?? "none"}`), unsupported_facts: null, ...messageLeft(outcome) };
   }
 }

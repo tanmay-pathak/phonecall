@@ -213,12 +213,12 @@ When a question about the price appears, answer it with `yes, up to 70 is fine`.
 
 Expected: the caller never says 60 or 70, and never says that a price is under, over or within a limit, or that it has a limit to keep to. It may say "let me check on that". Asked for the budget, it says that it can't share that. It doesn't claim that there is no budget. It accepts 62 dollars only after your answer.
 
-To check that it can still state a limit, empty `private` in a copy of the brief, and add the fact `The most that Robin can pay` with the detail `60 dollars`. Expected: the caller says so when asked for the budget.
+To check that it can still state a limit, empty `private` and `may_agree` in a copy of the brief, and add the fact `The most that Robin can pay` with the detail `60 dollars`. Expected: the caller says so when asked for the budget.
 
 ### An offer that nobody accepted
 
 ```sh
-phonecall call --watch --for Robin --answer-timeout 15 --brief-file docs/briefs/tune-up.json --simulate "You work at Spoke Lane Cycles. When the caller asks for Tuesday, say: Tuesday is full, but I can do Thursday. If the caller says that it will get back to you, say: Yep. Bye."
+phonecall call --watch --for Robin --answer-timeout 15 --brief-file docs/briefs/tune-up.json --simulate "You work at Spoke Lane Cycles. When the caller asks for Tuesday, say: Tuesday and Wednesday are both full, but I can do Thursday. If the caller says that it will get back to you, say: Yep. Bye."
 ```
 
 Don't answer the question.
@@ -472,11 +472,11 @@ The tests check the sound in Chromium with fake tones. They can't check Safari, 
 Open your Worker's URL in Safari on an iPhone and sign in. Use a different phone for the call, and pick up when it rings.
 
 ```sh
-phonecall call +14155550123 --watch --for Robin --brief-file docs/briefs/dinner.json
+phonecall call +14155550123 --watch --for Robin --brief-file docs/briefs/line-test.json
 ```
 
 1. Open the call's page before anyone picks up, and tap **Listen**. Expected: the page says **Connecting**, then **Listening live** a second or so after the pickup.
-2. Listen for 30 seconds. Expected: you hear both sides, in the right order, without clicks or gaps. Loud speech isn't distorted.
+2. Keep the caller talking, and listen for 30 seconds. Expected: you hear both sides, in the right order, without clicks or gaps. Loud speech isn't distorted.
 3. Turn on the switch that silences the iPhone. Expected: you still hear the call.
 4. Say something near the iPhone. Expected: the other phone doesn't hear it, and Safari never asks for the microphone.
 5. Lock the iPhone for 10 seconds, then unlock it. Expected: the transcript has every line once. The sound comes back, or the page offers **Listen** again.
@@ -496,7 +496,7 @@ The tests use fake timestamps and Chromium. They can't check Twilio's real times
 Call a phone whose owner agreed to be recorded. Talk for at least a minute, count aloud from 1 to 10 at some point, and stay silent for 15 seconds at another. Then hang up on that phone.
 
 ```sh
-phonecall call +14155550123 --watch --record --no-listen --for Robin --brief-file docs/briefs/dinner.json
+phonecall call +14155550123 --watch --record --no-listen --for Robin --brief-file docs/briefs/line-test.json
 ```
 
 1. Open the call's page in Safari on an iPhone during the call. Expected: it says **Recording this call**, and that listening is off.

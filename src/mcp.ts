@@ -52,7 +52,7 @@ const TOOLS = [
   },
   {
     name: "phonecall_reply",
-    description: "Answer the agent's question while the call is live. The agent relays it to the other person right away. If delivered is false, the note says why.",
+    description: "Answer the agent's question while the call is live. The agent relays it to the other person right away. If delivered is false, the caller hasn't said it, and the note says why. Don't send it again.",
     inputSchema: {
       type: "object",
       properties: { job_id: { type: "string" }, question_id: { type: "string" }, answer: { type: "string" } },

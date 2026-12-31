@@ -122,7 +122,7 @@ export function parseBrief(input: unknown): { brief: Brief; warnings: string[] }
   }
   // The caller can't both share something and keep it to itself.
   if (Array.isArray(brief.private)) {
-    const shared = words(JSON.stringify([brief.who, brief.goal, brief.facts, brief.questions]));
+    const shared = words([brief.who, brief.goal, brief.done, ...((brief.facts as Brief["facts"] | undefined) ?? []).map((f) => `${f.label} ${f.detail}`), ...((brief.questions as string[] | undefined) ?? [])].join(" | "));
     brief.private.forEach((text: string, i: number) => {
       if (isReal(text) && shared.includes(words(text))) problems.push(`private, item ${i + 1}: this is also in a part that the caller may share. Is it private or not? Keep it in one place.`);
     });

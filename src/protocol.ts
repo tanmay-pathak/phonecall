@@ -29,8 +29,8 @@ export interface Report {
   details: Record<string, string>;
   commitments: string[];
   follow_ups: string[];
-  // What the caller stated as fact that neither the brief nor an answer says, as judged by a model. Reports from before this lack it.
-  unsupported_facts?: string[];
+  // What the caller stated as fact that neither the brief nor an answer says, as judged by a model. Null if it couldn't be checked. Reports from before this lack it.
+  unsupported_facts?: string[] | null;
   // Answers that came too late for the caller to say, with their questions.
   not_passed_on?: string[];
   // Only for the "voicemail" outcome. True means the message was spoken, not that it was recorded.

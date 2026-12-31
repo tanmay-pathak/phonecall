@@ -32,7 +32,7 @@ const SECRETS = {
 
 // A complete brief. `fields` replaces some of it.
 export const brief = (fields = {}) => ({
-  who: "Slice House, a pizza place",
+  who: "Example Street Pizza, a pizza place",
   goal: "I'd like to order a large pepperoni pizza for pickup.",
   done: "They confirmed the order and a pickup time.",
   facts: [],

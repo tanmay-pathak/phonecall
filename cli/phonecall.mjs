@@ -104,6 +104,7 @@ function describe(e) {
 
 // What the owner should look at in a report. On stderr, so that stdout stays JSON.
 function pointOut(report) {
+  if (report?.unsupported_facts === null) console.error("phonecall: the report couldn't check whether the caller made anything up, so read the transcript");
   for (const fact of report?.unsupported_facts ?? []) console.error(`phonecall: check this, the caller may have said it without being told: ${typeof fact === "string" ? fact : JSON.stringify(fact)}`);
   for (const answer of report?.not_passed_on ?? []) console.error(`phonecall: this answer came too late, so it wasn't passed on: ${answer}`);
 }
