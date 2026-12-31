@@ -3,6 +3,10 @@ import { env } from "cloudflare:workers";
 import worker, { CallJob as RealCallJob, Registry as RealRegistry } from "../src/index";
 import type { Job, JobStatus } from "../src/types";
 
+// Miniflare waits for the Worker with its thread blocked, so nothing reads the Worker's output meanwhile.
+// Enough logged errors fill the pipe, and then both wait forever. Tests don't read these logs.
+console.error = () => {};
+
 // Every timer runs this many times faster, so a 60 second timeout takes 3 seconds.
 const SPEED = Number((env as unknown as { TEST_SPEED?: string }).TEST_SPEED ?? 20);
 const realSetTimeout = globalThis.setTimeout;
