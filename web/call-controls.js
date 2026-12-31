@@ -200,7 +200,16 @@ export function briefControl({ state }, open) {
     // Keeps its space, so the text doesn't move when the end is reached.
     below.style.visibility = all.scrollHeight - all.scrollTop - all.clientHeight > 2 ? "visible" : "hidden";
   }
-  const fit = () => (more.hidden = !details.open || text.scrollHeight - text.clientHeight < 2);
+  function fit() {
+    more.hidden = text.scrollHeight - text.clientHeight < 2;
+    // A heading with nothing below it would read as an empty list. Hiding keeps the size, so this can't set off its own observer.
+    const lastLine = text.getBoundingClientRect().bottom - parseFloat(getComputedStyle(text).lineHeight) + 1;
+    for (const heading of text.querySelectorAll("h3")) {
+      const section = /** @type {HTMLElement} */ (heading.parentElement);
+      const first = /** @type {Element} */ (heading.nextElementSibling);
+      section.style.visibility = first.getBoundingClientRect().top > lastLine ? "hidden" : "";
+    }
+  }
   new ResizeObserver(fit).observe(text);
   new ResizeObserver(hint).observe(all);
 
