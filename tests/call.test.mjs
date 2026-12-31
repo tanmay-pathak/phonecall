@@ -405,9 +405,17 @@ test("a point can be asked about twice, and a third time isn't sent to the owner
 
 test("the same question word for word counts as asking again, even if the agent doesn't say so", async () => {
   const c = await waitingCall();
-  for (let i = 0; i < 3; i++) c.tool("request_input", JSON.stringify({ question: "Is eight OK, or not?" }));
-  await until("the refusal", () => c.answersGiven().length === 1);
-  assert.equal((await c.events()).filter((e) => e.type === "input_request").length, 3);
+  await answerQ1(c, "Blue is fine");
+  await until("the first answer", () => c.answersGiven().length === 1);
+  const ask = () => c.tool("request_input", JSON.stringify({ question: "is eight OKAY" }));
+  ask();
+  await until("the second try", async () => (await c.watch()).pending.length === 1);
+  await w.mcp("phonecall_reply", { job_id: c.id, question_id: "q2", answer: "Blue is fine" });
+  await until("the second answer", () => c.answersGiven().length === 2);
+  ask();
+  await until("the refusal", () => c.answersGiven().length === 3);
+  assert.match(c.answersGiven().at(-1).note, /already asked it twice/);
+  assert.equal((await c.events()).filter((e) => e.type === "input_request").length, 2);
 });
 
 test("the caller is told that an answer has to settle its question, and to ask one thing at a time", async () => {

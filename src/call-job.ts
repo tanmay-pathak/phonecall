@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { type Brief, briefGoal } from "./brief";
 import { Costs } from "./costs";
 import { Live, unknownCall } from "./live";
-import { ANSWER_NOTE, ASKED_TWICE_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, HOLD_NOTE, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
+import { ALREADY_SENT_NOTE, ANSWER_NOTE, callerInstructions, callerTools, GOODBYE_NOTE, GOODBYE_SAID_NOTE, HOLD_NOTE, NO_ANSWER_NOTE, NOT_SENT_NOTES, QUIET_KINDS, RECAP_NOTE, type SilenceNote, silenceNote, simulatedCalleeInstructions, simulatedCalleeTools, summaryPrompt } from "./prompt";
 import type { CallView, CostsView, RecordingView } from "./protocol";
 import { Recorder } from "./recording";
 import type { Refusal } from "./limits";
@@ -30,6 +30,8 @@ const HANGUP_CHECK_MS = 10_000;
 const FINALIZE_RETRY_MS = 90_000;
 const MAX_PRESSES_PER_PROMPT = 4;
 const MAX_ASKS_PER_POINT = 2;
+// Each question can keep the other side waiting for the whole answer timeout.
+const MAX_ASKS_PER_CALL = 6;
 // How long xAI gets to start its own reply after they stop talking.
 const REPLY_STARTS_MS = 400;
 // How long to wait for xAI to confirm a canceled turn.
@@ -921,14 +923,28 @@ export class CallJob extends DurableObject<Env> {
         const asked = this.questions();
         const id = `q${asked.length + 1}`;
         const question = String(args.question ?? "");
-        const same = asked.find((q) => normalize(q.question) === normalize(question));
-        const first = this.firstAsk.get(args.retry_of) ?? this.firstAsk.get(same?.id ?? "") ?? id;
-        if ([...this.firstAsk.values()].filter((x) => x === first).length >= MAX_ASKS_PER_POINT) {
-          this.output(callId, { status: "not_sent" }, false);
-          this.deliver({ question, answer: null, note: ASKED_TWICE_NOTE });
+        const pointOf = (q: Question) => this.firstAsk.get(q.id) ?? q.id;
+        const named = asked.filter((q) => q.id === args.retry_of);
+        const sameWords = asked.filter((q) => normalize(q.question) === normalize(question));
+        // The named question can be about another point than the one with the same words.
+        const points = [...named, ...sameWords].map(pointOf);
+        const related = asked.filter((q) => points.includes(pointOf(q)));
+        // An answer that the agent hasn't been given yet still counts as on its way.
+        const open = related.find((q) => q.status === "pending" || this.queue.some((a) => a.id === q.id));
+        if (open) {
+          this.output(callId, { status: "already_sent", id: open.id, note: ALREADY_SENT_NOTE }, false);
           return;
         }
-        this.firstAsk.set(id, first);
+        let refusal: keyof typeof NOT_SENT_NOTES | null = null;
+        if (related.some((q) => q.status === "timed_out")) refusal = "timed_out";
+        else if (points.some((p) => related.filter((q) => pointOf(q) === p).length >= MAX_ASKS_PER_POINT)) refusal = "asked_twice";
+        else if (asked.length >= MAX_ASKS_PER_CALL) refusal = "call_limit";
+        if (refusal) {
+          this.output(callId, { status: "not_sent" }, false);
+          this.deliver({ question, answer: null, note: NOT_SENT_NOTES[refusal] });
+          return;
+        }
+        this.firstAsk.set(id, points[0] ?? id);
         this.ctx.storage.sql.exec(`INSERT INTO questions (id, question, status, asked_at) VALUES (?, ?, 'pending', ?)`, id, question, Date.now());
         this.emit("input_request", { id, question });
         this.output(callId, { status: "sent", id, note: "Your question was sent. Don't say anything else about it unless they talk to you." }, false);
@@ -1151,7 +1167,7 @@ export class CallJob extends DurableObject<Env> {
     if (!q || !this.job) return;
     this.ctx.storage.sql.exec(`UPDATE questions SET status = 'timed_out' WHERE id = ?`, id);
     this.emit("input_timeout", { id });
-    this.deliver({ question: q.question, answer: null, note: "No answer came in time. Don't agree to it. Say that nothing is agreed on that part yet and that you'll get back to them, and keep going." });
+    this.deliver({ question: q.question, answer: null, note: NO_ANSWER_NOTE });
   }
 
   private countPress() {
