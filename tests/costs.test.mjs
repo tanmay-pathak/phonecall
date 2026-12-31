@@ -205,7 +205,7 @@ test("failed lookups leave the call and its report alone", async () => {
 });
 
 test("a call that nobody answered has no second leg and no voice session", async () => {
-  const c = await w.call({ legs: () => Response.json({ calls: [] }), price: () => Response.json(price("-0.00100")) });
+  const c = await w.call({ legs: () => Response.json({ calls: [] }), price: () => Response.json(price("-0.00100")) }, { brief: "Order a pizza." });
   await c.twilio("no-answer", { CallDuration: "0" });
   await c.done();
   const costs = await settled(c);
@@ -214,7 +214,7 @@ test("a call that nobody answered has no second leg and no voice session", async
 });
 
 test("a call that Twilio refused costs only what preparing its brief did, and asks for no price", async () => {
-  const c = await w.call({ dial: status(400) });
+  const c = await w.call({ dial: status(400) }, { brief: "Order a pizza." });
   await c.done();
   const costs = await open(c);
   assert.deepEqual([costs.lines.map((l) => l.label), costs.total.micros, lookups(c)], [["Preparing the brief"], 0, 0]);

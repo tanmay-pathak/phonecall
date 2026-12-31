@@ -62,11 +62,15 @@ export function hidesName(text: string, principal: string) {
   const said = text.toLowerCase().replaceAll("’", "'").replace(/\W+$/, "");
   const name = principal.toLowerCase();
   if (name && (said === name || said.includes(`${name}'s name`) || (/\bname\b/.test(said) && said.endsWith(name)))) return true;
-  // "Don't mention Robin", but not "Don't mention Robin's budget".
-  const at = name ? said.indexOf(name) : -1;
-  if (at >= 0 && !said.slice(at + name.length).startsWith("'s") && /\b(don't|do not|never|not|without)\b.*\b(mention|say|tell|share|give|reveal)/.test(said.slice(0, at))) return true;
+  // "Don't mention Robin", but not "Don't mention Robin's budget" or "any email for Robin".
+  const parts = name ? said.split(name) : [];
+  for (let i = 1; i < parts.length; i++) {
+    const before = parts.slice(0, i).join(name);
+    const aDetail = /\b(numbers?|e-?mails?|address(es)?|details?|budget|quotes?) (for|of) $/.test(before) || parts[i].startsWith("'s");
+    if (!aDetail && /\b(don't|do not|never|not|without)\b.*\b(mention|say|tell|share|give|reveal)/.test(before)) return true;
+  }
   const owner = "(owner|person|customer|client|caller|principal)";
-  return new RegExp(`^(the |full |real )*name$|\\b(my|our|(the |this )?${owner}'s) (full |real )?name\\b|\\bname of (the |this )?${owner}\\b|\\bwho (it|this|the call)( is|'s) for\\b`).test(said);
+  return new RegExp(`^(the |full |real )*name$|\\b(my|our|his|her|their|(the |this )?${owner}'s) (full |real )?name\\b|\\bname of (the |this )?${owner}\\b|\\bwho (it|this|the call)( is|'s) for\\b`).test(said);
 }
 
 // What the caller may say about who the call is for. A private name and the server's default stay out of its prompt.
